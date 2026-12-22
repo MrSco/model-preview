@@ -276,7 +276,9 @@ bool DecodePngFit(const std::vector<uint8_t>& png, int maxW, int maxH, int& w, i
     if (!mem) return false;
     ComPtr<IWICBitmapDecoder> dec;
     ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(f->CreateDecoderFromStream(mem.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) ||
+    // PNG only: letting WIC guess would hand the bytes to any codec installed on this PC.
+    if (FAILED(f->CreateDecoder(GUID_ContainerFormatPng, nullptr, &dec)) ||
+        FAILED(dec->Initialize(mem.Get(), WICDecodeMetadataCacheOnDemand)) ||
         FAILED(dec->GetFrame(0, &frame)))
         return false;
     UINT sw = 0, sh = 0;

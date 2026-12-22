@@ -16,6 +16,9 @@ Model Preview brings that back for 3D printing, CAD and 3D scene files:
 Made by Chainreactor and shared under the MIT licence.
 Bug reports and pull requests are welcome.
 
+> **This is a modified copy** of [LuckyBelly/model-preview](https://github.com/LuckyBelly/model-preview) 1.3.0,
+> hardened against hostile files. [SECURITY.md](SECURITY.md) lists what changed. It has no releases of its own yet.
+
 ## Install
 
 1. Download `ModelPreviewSetup-<version>.exe` from [Releases](https://github.com/LuckyBelly/model-preview/releases/latest).
@@ -120,7 +123,18 @@ Needs Visual Studio 2022+ Build Tools (C++ workload, which includes CMake and Ni
 ```
 
 `third_party\occt` holds `include\`, `lib\` and `bin\` from the PyPI wheels
-`netgen-occt-devel==7.8.1` and `netgen-occt==7.8.1` (unzip them; the files are under `*.data\data\`).
+`netgen-occt-devel==7.8.1` and `netgen-occt==7.8.1` (`tools\get-occt.ps1` downloads
+them, checked against fixed hashes).
+
+## Tests
+
+```powershell
+ctest --test-dir build --output-on-failure -j4          # broken and hostile files, one process each
+cmake -S . -B build-asan -DMP_FUZZ=ON                   # the same with AddressSanitizer, plus a fuzzer
+cmake --build build-asan --config Release --target hostile fuzz_load
+build-asan\Release\hostile.exe --dump corpus            # existing folder; then:
+build-asan\Release\fuzz_load.exe corpus -max_total_time=60 -rss_limit_mb=4096
+```
 
 ## Install from a build folder (development)
 
@@ -153,6 +167,7 @@ the `prevhost.exe` instance did not manage to write to it, so this covers the th
 - `build\modelrender.exe <model> <out.png> [size] [yawDeg pitchDeg]` renders a file exactly as the thumbnail would.
 - `build\previewhost.exe <model> <outPrefix>` resolves the registered handlers the way Explorer does, hosts the
   preview handler, simulates a drag, and saves `_pane.png`, `_drag.png` and `_thumb.png`.
+  With `--dll <ModelPreview.dll>` in front it uses that file directly, with nothing registered.
 
 ## Layout
 

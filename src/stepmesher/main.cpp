@@ -3,7 +3,7 @@
 // crashing CAD import never takes down Explorer.
 //
 // Usage: StepMesher <in.step> <out.mpm>
-// Exit codes: 0 ok, 2 usage, 3 unreadable, 4 no geometry, 5 write failed, 6 exception.
+// Exit codes: 0 ok, 2 usage, 3 unreadable, 4 no geometry, 5 write failed, 6 exception, 7 out of time.
 #include <windows.h>
 
 #include <BRepBndLib.hxx>
@@ -13,6 +13,7 @@
 #include <Message.hxx>
 #include <Message_Gravity.hxx>
 #include <Message_PrinterOStream.hxx>
+#include <OSD_FileSystem.hxx>
 #include <Poly_Triangle.hxx>
 #include <RWMesh_FaceIterator.hxx>
 #include <STEPCAFControl_Reader.hxx>
@@ -24,7 +25,11 @@
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFPrs_DocumentExplorer.hxx>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <memory>
 #include <string>
 
 #include "../core/mesh.h"
@@ -36,6 +41,54 @@ std::string Narrow(const wchar_t* w) {
     std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
     if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
     return s;
+}
+
+// A STEP file can name other files holding its parts, and OpenCascade opens them: local files, or
+// network paths, which would send the user's Windows sign-in hash to whoever made the file. We feed
+// the model in as a stream, and this turns away every file OpenCascade tries to open by name.
+class NoFiles : public OSD_FileSystem {
+    DEFINE_STANDARD_RTTI_INLINE(NoFiles, OSD_FileSystem)
+public:
+    Standard_Boolean IsSupportedPath(const TCollection_AsciiString&) const override { return true; }
+    Standard_Boolean IsOpenIStream(const std::shared_ptr<std::istream>&) const override { return false; }
+    Standard_Boolean IsOpenOStream(const std::shared_ptr<std::ostream>&) const override { return false; }
+    // Failed streams, not null ones: on null OpenCascade goes on to ask its normal file system.
+    std::shared_ptr<std::istream> OpenIStream(const TCollection_AsciiString&, const std::ios_base::openmode,
+                                              const int64_t, const std::shared_ptr<std::istream>&) override {
+        auto s = std::make_shared<std::ifstream>();
+        s->setstate(std::ios::failbit);
+        return s;
+    }
+    std::shared_ptr<std::ostream> OpenOStream(const TCollection_AsciiString&, const std::ios_base::openmode) override {
+        auto s = std::make_shared<std::ofstream>();
+        s->setstate(std::ios::failbit);
+        return s;
+    }
+    std::shared_ptr<std::streambuf> OpenStreamBuffer(const TCollection_AsciiString&, const std::ios_base::openmode,
+                                                     const int64_t, int64_t*) override {
+        return std::make_shared<std::filebuf>();  // not open
+    }
+};
+
+// Limits on this process, so a hostile or huge file can't take over the PC: memory, no child
+// processes, and a time limit (the preview stops waiting long before it).
+void LimitSelf() {
+    MEMORYSTATUSEX ms{sizeof(ms)};
+    GlobalMemoryStatusEx(&ms);
+    if (HANDLE job = CreateJobObjectW(nullptr, nullptr)) {  // kept open for our lifetime
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        li.BasicLimitInformation.ActiveProcessLimit = 1;
+        li.ProcessMemoryLimit = SIZE_T(std::min<uint64_t>(8ull << 30, std::max<uint64_t>(ms.ullTotalPhys / 2, 1ull << 30)));
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+        AssignProcessToJobObject(job, GetCurrentProcess());
+    }
+    HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD {
+        Sleep(10 * 60 * 1000);
+        TerminateProcess(GetCurrentProcess(), 7);
+        return 0;
+    }, nullptr, 0, nullptr);
+    if (t) CloseHandle(t);
 }
 
 // IGES or STEP, judged from the file's start the same way the preview handler does.
@@ -71,7 +124,9 @@ int Run(const wchar_t* inPath, const wchar_t* outPath) {
         reader.SetGDTMode(false);
         reader.SetMatMode(false);
         reader.SetViewMode(false);
-        if (reader.ReadFile(Narrow(inPath).c_str()) != IFSelect_RetDone) return 3;
+        OSD_FileSystem::AddDefaultProtocol(new NoFiles, true);
+        std::ifstream in(inPath, std::ios::binary);
+        if (!in || reader.ReadStream("model", in) != IFSelect_RetDone) return 3;
         if (!reader.Transfer(doc)) return 3;
     }
 
@@ -145,6 +200,7 @@ int wmain(int argc, wchar_t** argv) {
         fwprintf(stderr, L"usage: StepMesher <in.step> <out.mpm> [--delete-input]\n");
         return 2;
     }
+    LimitSelf();
     int rc;
     try {
         rc = Run(argv[1], argv[2]);

@@ -359,8 +359,8 @@ private:
 
     void drawInfo(HDC mem, int w, int h) {
         V3 s{bounds_.max.x - bounds_.min.x, bounds_.max.y - bounds_.min.y, bounds_.max.z - bounds_.min.z};
-        wchar_t dims[160];
-        swprintf_s(dims, L"%.1f × %.1f × %.1f mm   ·   %s triangles   ·   %hs", s.x, s.y, s.z,
+        wchar_t dims[256];
+        _snwprintf_s(dims, _TRUNCATE, L"%.1f × %.1f × %.1f mm   ·   %s triangles   ·   %hs", s.x, s.y, s.z,
                    Thousands(model_.mesh.triCount()).c_str(),
                    (model_.format + (model_.note.empty() ? "" : ", " + model_.note)).c_str());
         int lh = lineHeight(mem);

@@ -41,14 +41,37 @@ void FinishColors(Mesh& m, bool anyColor) {
 
 // ---------------------------------------------------------------- glTF / GLB
 
+// cgltf reads whatever offsets and counts the file states, and its own cgltf_validate can overflow
+// on hostile ones, so check here that every element of an accessor lies inside loaded data.
+// Written with subtractions and divisions only: nothing here can wrap around.
+bool AccessorInBounds(const cgltf_accessor& a) {
+    if (a.is_sparse || !a.buffer_view || a.count == 0) return false;  // cgltf can't read sparse ones singly
+    const cgltf_buffer_view& v = *a.buffer_view;
+    if (v.data || !v.buffer || !v.buffer->data) return false;
+    if (v.offset > v.buffer->size || v.size > v.buffer->size - v.offset) return false;
+    const cgltf_size elem = cgltf_calc_size(a.type, a.component_type);
+    if (elem == 0 || a.offset > v.size || elem > v.size - a.offset) return false;
+    if (a.count == 1) return true;
+    return a.stride >= elem && a.count - 1 <= (v.size - a.offset - elem) / a.stride;
+}
+
 struct GltfReader {
     Mesh& out;
     bool anyColor = false;
+    bool badData = false;
+    uint64_t work = 0;
+
+    // The same mesh can be placed many times, so limit the total and not only the triangles kept.
+    void spend(uint64_t n) {
+        work += n;
+        if (work > 600'000'000) throw std::runtime_error("it repeats its parts too many times.");
+    }
 
     void primitive(const cgltf_primitive& p, const float* world) {
         if (p.type != cgltf_primitive_type_triangles && p.type != cgltf_primitive_type_triangle_strip &&
             p.type != cgltf_primitive_type_triangle_fan)
             return;
+        spend(1 + p.attributes_count);
         const cgltf_accessor* pos = nullptr;
         const cgltf_accessor* col = nullptr;
         for (cgltf_size a = 0; a < p.attributes_count; a++) {
@@ -57,6 +80,14 @@ struct GltfReader {
             else if (at.type == cgltf_attribute_type_color && at.index == 0) col = at.data;
         }
         if (!pos || pos->count == 0) return;
+        if (pos->type != cgltf_type_vec3 || !AccessorInBounds(*pos) || (p.indices && !AccessorInBounds(*p.indices))) {
+            badData = true;
+            return;
+        }
+        if (col && !AccessorInBounds(*col)) col = nullptr;
+        spend(pos->count);
+        if (p.indices) spend(p.indices->count);
+        if (pos->count > kMaxIndices - out.verts.size()) throw std::bad_alloc();
 
         float base[4] = {1, 1, 1, 1};
         bool hasBase = false;
@@ -114,6 +145,7 @@ struct GltfReader {
     }
 
     void node(const cgltf_node* nd, int depth) {
+        spend(16);
         if (!nd || depth > 64) return;
         if (nd->mesh) {
             float world[16];
@@ -175,6 +207,7 @@ bool LoadGltf(const uint8_t* data, size_t size, LoadedModel& r) {
             for (cgltf_size p = 0; p < gl->meshes[m].primitives_count; p++) rd.primitive(gl->meshes[m].primitives[p], id);
     }
     FinishColors(r.mesh, rd.anyColor);
+    if (r.mesh.empty() && rd.badData) r.error = "This glTF file is damaged, or stores its shapes in a way Model Preview can't read.";
     return !r.mesh.empty();
 }
 
@@ -322,6 +355,8 @@ public:
         }
     }
 
+    size_t left() const { return size_t(e_ - p_); }
+
 private:
     double readAscii() {
         while (p_ < e_ && (*p_ == ' ' || *p_ == '\t' || *p_ == '\r' || *p_ == '\n')) p_++;
@@ -402,6 +437,7 @@ bool LoadPly(const uint8_t* data, size_t size, LoadedModel& r) {
     std::vector<uint32_t> vcol;
     bool anyColor = false;
     for (const PlyElement& e : elems) {
+        if (e.props.empty()) continue;  // its rows take no space, so any count would be believed
         const bool isVertex = e.name == "vertex", isFace = e.name == "face";
         int ix = -1, iy = -1, iz = -1, ir = -1, ig = -1, ib = -1, iFace = -1;
         for (int k = 0; k < int(e.props.size()); k++) {
@@ -416,8 +452,9 @@ bool LoadPly(const uint8_t* data, size_t size, LoadedModel& r) {
         }
         const bool hasColor = isVertex && ir >= 0 && ig >= 0 && ib >= 0;
         if (isVertex) {
-            if (e.count > kMaxIndices) throw std::bad_alloc();
-            m.verts.reserve(size_t(e.count));
+            if (e.count > kMaxIndices - m.verts.size()) throw std::bad_alloc();
+            // Every row takes at least a byte per property, so the file's size limits how many are real.
+            m.verts.reserve(m.verts.size() + size_t(std::min<uint64_t>(e.count, in.left() / e.props.size())));
         }
         std::vector<double> vals(e.props.size());
         std::vector<int64_t> poly;
@@ -428,7 +465,9 @@ bool LoadPly(const uint8_t* data, size_t size, LoadedModel& r) {
                     vals[k] = in.read(pr.type);
                     continue;
                 }
-                uint64_t cnt = uint64_t(in.read(pr.countType));
+                const double stated = in.read(pr.countType);
+                if (!(stated >= 0) || stated > double(in.left())) throw std::runtime_error("bad PLY list length");
+                const uint64_t cnt = uint64_t(stated);
                 if (k == iFace && isFace) {
                     poly.clear();
                     for (uint64_t c = 0; c < cnt; c++) poly.push_back(int64_t(in.read(pr.type)));
@@ -438,10 +477,10 @@ bool LoadPly(const uint8_t* data, size_t size, LoadedModel& r) {
                         if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) continue;
                         if (m.idx.size() >= kMaxIndices) throw std::bad_alloc();
                         m.idx.insert(m.idx.end(), {uint32_t(a), uint32_t(b), uint32_t(c)});
-                        if (anyColor) {
+                        {
                             uint32_t ca = vcol[size_t(a)], cb = vcol[size_t(b)], cc = vcol[size_t(c)];
                             auto ch = [&](int sh) { return ((ca >> sh & 255) + (cb >> sh & 255) + (cc >> sh & 255)) / 3; };
-                            m.triColor.push_back(0xFF000000u | (ch(16) << 16) | (ch(8) << 8) | ch(0));
+                            m.triColor.push_back(ca && cb && cc ? 0xFF000000u | (ch(16) << 16) | (ch(8) << 8) | ch(0) : 0);
                         }
                     }
                 } else {
@@ -456,6 +495,8 @@ bool LoadPly(const uint8_t* data, size_t size, LoadedModel& r) {
                     float s = ints ? 1.f / 255.f : 1.f;
                     vcol.push_back(Argb(float(vals[ir]) * s, float(vals[ig]) * s, float(vals[ib]) * s));
                     anyColor = true;
+                } else {
+                    vcol.push_back(0);  // one entry per vertex, always: faces look colours up by vertex
                 }
             }
         }

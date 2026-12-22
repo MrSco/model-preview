@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -25,6 +27,50 @@ Bounds ComputeBounds(const Mesh& m) {
 }
 
 static bool LooksAscii(const uint8_t* d, size_t n);
+
+// Coordinates past this (or infinite, or not numbers) are damage, not geometry.
+static bool Sane(float v) { return std::fabs(v) < 1e15f; }
+
+// Compilers' .obj files share the OBJ extension: ELF, and COFF for x64, x86, ARM64 and /bigobj.
+static bool IsObjectCode(const uint8_t* d, size_t n) {
+    if (n < 4) return false;
+    if (std::memcmp(d, "\x7f" "ELF", 4) == 0) return true;
+    const uint32_t a = d[0] | (d[1] << 8), b = d[2] | (d[3] << 8);
+    return a == 0x8664 || a == 0x014C || a == 0xAA64 || a == 0xA641 || (a == 0 && b == 0xFFFF);
+}
+
+// Do the first triangles of a possible binary STL hold believable numbers? Random bytes read as
+// floats are nearly always absurdly large or small.
+static bool StlFloatsLookReal(const uint8_t* d, uint32_t count) {
+    for (uint32_t t = 0; t < std::min(count, 64u); t++) {
+        float v[9];
+        std::memcpy(v, d + 84 + size_t(t) * 50 + 12, sizeof(v));
+        for (float f : v)
+            if (!Sane(f) || (f != 0 && std::fabs(f) < 1e-20f)) return false;
+    }
+    return true;
+}
+
+// Removes triangles with unusable corners, which would otherwise spoil the view of the rest.
+static void DropBadTriangles(Mesh& m) {
+    const size_t tris = m.triCount();
+    size_t keep = 0;
+    for (size_t t = 0; t < tris; t++) {
+        bool ok = true;
+        for (int k = 0; k < 3 && ok; k++) {
+            const V3& v = m.verts[m.idx[t * 3 + k]];
+            ok = Sane(v.x) && Sane(v.y) && Sane(v.z);
+        }
+        if (!ok) continue;
+        if (keep != t) {
+            for (int k = 0; k < 3; k++) m.idx[keep * 3 + k] = m.idx[t * 3 + k];
+            if (!m.triColor.empty()) m.triColor[keep] = m.triColor[t];
+        }
+        keep++;
+    }
+    m.idx.resize(keep * 3);
+    if (!m.triColor.empty()) m.triColor.resize(keep);
+}
 
 FileKind SniffKind(const uint8_t* d, size_t n) {
     if (n >= 4 && d[0] == 'P' && d[1] == 'K' && d[2] == 3 && d[3] == 4) return FileKind::ThreeMf;
@@ -75,10 +121,10 @@ FileKind SniffKind(const uint8_t* d, size_t n) {
     if (LooksAscii(d, n)) return FileKind::Stl;
     // Binary STL with a little extra at the end (some exporters pad). Anything else, such as a
     // compiler's .obj file, is not a model.
-    if (n >= 84) {
+    if (n >= 84 && !IsObjectCode(d, n)) {
         uint32_t count = uint32_t(d[80] | (d[81] << 8) | (d[82] << 16) | (uint32_t(d[83]) << 24));
         uint64_t need = uint64_t(84) + uint64_t(count) * 50;
-        if (count > 0 && need <= n && n - need <= 65536) return FileKind::Stl;
+        if (count > 0 && need <= n && n - need <= 65536 && StlFloatsLookReal(d, count)) return FileKind::Stl;
     }
     return FileKind::Unknown;
 }
@@ -178,7 +224,12 @@ LoadedModel LoadModel(const uint8_t* data, size_t size) {
                 if (!LoadPly(data, size, r) && r.error.empty()) r.error = "No faces found in this PLY file.";
                 break;
             default:
-                r.error = "This doesn't look like a 3D model file.";
+                r.error = IsObjectCode(data, size) ? "This is a compiler's object file, not a 3D model."
+                                                   : "This doesn't look like a 3D model file.";
+        }
+        if (!r.mesh.empty()) {
+            DropBadTriangles(r.mesh);
+            if (r.mesh.empty()) r.error = "This file's coordinates are damaged.";
         }
     } catch (const std::bad_alloc&) {
         r.mesh = Mesh{};
@@ -216,6 +267,11 @@ bool ReadMeshFile(const std::wstring& path, Mesh& m) {
     bool ok = fread(magic, 4, 1, f) == 1 && std::memcmp(magic, kMagic, 4) == 0 && fread(hdr, sizeof(hdr), 1, f) == 1 &&
               hdr[0] < (1u << 28) && hdr[1] < (1u << 28);
     if (ok) {
+        // The file must be exactly as long as its header says, before anything is allocated for it.
+        const int64_t want = 16 + int64_t(hdr[0]) * 12 + int64_t(hdr[1]) * (hdr[2] ? 16 : 12);
+        ok = _fseeki64(f, 0, SEEK_END) == 0 && _ftelli64(f) == want && _fseeki64(f, 16, SEEK_SET) == 0;
+    }
+    if (ok) {
         try {
             m.verts.resize(hdr[0]);
             m.idx.resize(size_t(hdr[1]) * 3);
@@ -231,5 +287,6 @@ bool ReadMeshFile(const std::wstring& path, Mesh& m) {
     if (ok)
         for (uint32_t i : m.idx)
             if (i >= hdr[0]) return false;
+    if (ok) DropBadTriangles(m);
     return ok;
 }

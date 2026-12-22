@@ -433,7 +433,12 @@ public:
         auto it = models_.find(key);
         if (it != models_.end()) return it->second.get();
         std::unique_ptr<Model> m;
-        if (auto e = zip_.find(key)) m = ParseModel(zip_.read(*e));
+        if (auto e = zip_.find(key)) {
+            // One budget for all the parts together: many entries can point at the same data.
+            const std::vector<uint8_t> xml = zip_.read(*e, xmlLeft_);
+            xmlLeft_ -= xml.size();
+            m = ParseModel(xml);
+        }
         Model* raw = m.get();
         models_[key] = std::move(m);
         return raw;
@@ -441,7 +446,8 @@ public:
 
     void emit(Model* model, const std::string& path, uint32_t id, const Mat& t, uint32_t inherited, int depth,
               int64_t rootId) {
-        if (!model || depth > 32 || out_.idx.size() > kMaxIndices) return;
+        spend(16);
+        if (!model || depth > 32) return;
         auto it = model->objects.find(id);
         if (it == model->objects.end()) return;
         const Object& o = it->second;
@@ -449,8 +455,11 @@ public:
         uint32_t color = o.color ? o.color : inherited;
 
         if (!o.t.empty()) {
+            spend(o.v.size() + o.t.size());
+            // Checked before adding, on what the part could add: its triangles may all be invalid.
+            if (o.v.size() > kMaxIndices - out_.verts.size() || o.t.size() > kMaxIndices - out_.idx.size())
+                throw std::bad_alloc();
             uint32_t base = uint32_t(out_.verts.size());
-            out_.verts.reserve(out_.verts.size() + o.v.size());
             for (auto& v : o.v) out_.verts.push_back(t.apply(v));
             size_t tris = o.t.size() / 3;
             uint32_t nv = uint32_t(o.v.size());
@@ -465,6 +474,7 @@ public:
             }
         }
         for (auto& c : o.comps) {
+            spend(1);
             uint32_t compColor = color;
             if (depth == 0 && rootId >= 0) {
                 uint64_t key = SlicerInfo::Key(uint32_t(rootId), c.obj);
@@ -478,9 +488,18 @@ public:
         }
     }
 
-    static constexpr size_t kMaxIndices = 3ull * 40'000'000;
-
 private:
+    static constexpr size_t kMaxIndices = 3ull * 40'000'000;
+    static constexpr uint64_t kMaxWork = 600'000'000;
+
+    // Parts can hold parts that hold parts: a few lines of XML can ask for billions of copies.
+    void spend(uint64_t n) {
+        work_ += n;
+        if (work_ > kMaxWork) throw std::runtime_error("it repeats its parts too many times.");
+    }
+
+    uint64_t work_ = 0;
+    uint64_t xmlLeft_ = 1ull << 30;
     const ZipArchive& zip_;
     Mesh& out_;
     const SlicerInfo& info_;

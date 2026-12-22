@@ -12,6 +12,17 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 add_compile_options(/W3 /utf-8 "$<$<COMPILE_LANGUAGE:CXX>:/EHsc;/permissive->")
 
+# Tests: ctest --test-dir build. MP_ASAN builds everything with AddressSanitizer; MP_FUZZ adds fuzz_load.
+option(MP_ASAN "Build with AddressSanitizer" OFF)
+option(MP_FUZZ "Build the libFuzzer target (implies MP_ASAN)" OFF)
+if(MP_FUZZ)
+    set(MP_ASAN ON)
+endif()
+if(MP_ASAN)
+    add_compile_options(/fsanitize=address /Zi)
+    add_link_options(/DEBUG /INCREMENTAL:NO)
+endif()
+
 # Readers shared by the preview handler and StepMesher. cgltf (glTF) and ufbx (FBX) are MIT-licensed
 # single-file libraries kept in src/vendor.
 set(MP_READERS src/core/zip.cpp src/core/loaders.cpp src/core/threemf.cpp src/core/formats.cpp src/core/fbx.cpp
@@ -61,4 +72,19 @@ if(OCCT_ROOT)
     target_link_libraries(StepMesher PRIVATE
         TKDESTEP TKDEIGES TKRWMesh TKXCAF TKLCAF TKCAF TKCDF TKVCAF TKV3d TKService TKXSBase TKShHealing TKMesh
         TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel TKDE)
+endif()
+
+enable_testing()
+add_executable(hostile tests/hostile.cpp)
+target_link_libraries(hostile PRIVATE core psapi)
+file(STRINGS tests/hostile.cpp _cases REGEX "^        {\"[a-z0-9_]+\", \\[")
+foreach(_line IN LISTS _cases ITEMS "{\"mesh_cache_lies\"")
+    string(REGEX REPLACE "^ *{\"([a-z0-9_]+)\".*" "\\1" _case "${_line}")
+    add_test(NAME ${_case} COMMAND hostile ${_case})
+    set_tests_properties(${_case} PROPERTIES TIMEOUT 25)
+endforeach()
+if(MP_FUZZ)
+    # Coverage feedback has to be compiled into the readers themselves.
+    add_executable(fuzz_load tests/fuzz.cpp ${MP_READERS} src/core/render.cpp)
+    target_compile_options(fuzz_load PRIVATE /fsanitize=fuzzer)
 endif()

@@ -1,5 +1,6 @@
 #include "zip.h"
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -116,12 +117,17 @@ const uint8_t kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
 
 }  // namespace
 
-std::vector<uint8_t> Inflate(const uint8_t* src, size_t n, size_t expectedSize) {
+std::vector<uint8_t> Inflate(const uint8_t* src, size_t n, size_t expectedSize, size_t maxSize) {
     Bits bits{src, src + n};
-    std::vector<uint8_t> out(expectedSize ? expectedSize : n * 4 + 1024);
+    // Deflate can't shrink data more than about 1032:1, so don't believe a claim beyond that.
+    const size_t most = n < maxSize / 1040 ? n * 1040 + 1024 : maxSize;
+    std::vector<uint8_t> out(std::min(expectedSize ? expectedSize : n * 4 + 1024, std::min(most, maxSize)));
     size_t pos = 0;
-    auto ensure = [&](size_t extra) {
-        if (pos + extra > out.size()) out.resize((pos + extra) * 2);
+    auto ensure = [&](size_t extra) {  // extra is at most 65535
+        if (extra <= out.size() - pos) return;
+        if (extra > maxSize - pos) Fail("zip entry too large");
+        const size_t need = pos + extra;
+        out.resize(need > maxSize / 2 ? maxSize : need * 2);
     };
 
     auto lit = std::make_unique<Huff>();
@@ -249,7 +255,7 @@ ZipArchive::ZipArchive(const uint8_t* data, size_t size) : data_(data), size_(si
 
     if (eocd >= 20 && U32(data + eocd - 20) == 0x07064b50) {
         uint64_t z64 = U64(data + eocd - 20 + 8);
-        if (z64 + 56 <= size && U32(data + z64) == 0x06064b50) {
+        if (size >= 56 && z64 <= size - 56 && U32(data + z64) == 0x06064b50) {
             count = U64(data + z64 + 32);
             cdSize = U64(data + z64 + 40);
             cdOff = U64(data + z64 + 48);
@@ -260,14 +266,14 @@ ZipArchive::ZipArchive(const uint8_t* data, size_t size) : data_(data), size_(si
     const uint8_t* p = data + cdOff;
     const uint8_t* end = p + cdSize;
     entries_.reserve(size_t(count < 100000 ? count : 100000));
-    while (p + 46 <= end && U32(p) == 0x02014b50) {
+    while (end - p >= 46 && U32(p) == 0x02014b50) {
         Entry e;
         e.method = U16(p + 10);
         e.compSize = U32(p + 20);
         e.size = U32(p + 24);
         uint16_t nameLen = U16(p + 28), extraLen = U16(p + 30), commentLen = U16(p + 32);
         e.localOffset = U32(p + 42);
-        if (p + 46 + nameLen + extraLen + commentLen > end) Fail("bad central directory entry");
+        if (end - p < 46 + nameLen + extraLen + commentLen) Fail("bad central directory entry");
         e.name.assign(reinterpret_cast<const char*>(p + 46), nameLen);
 
         const uint8_t* x = p + 46 + nameLen;
@@ -275,8 +281,8 @@ ZipArchive::ZipArchive(const uint8_t* data, size_t size) : data_(data), size_(si
         while (x + 4 <= xe) {
             uint16_t id = U16(x), len = U16(x + 2);
             const uint8_t* f = x + 4;
+            if (xe - f < len) break;
             const uint8_t* fe = f + len;
-            if (fe > xe) break;
             if (id == 0x0001) {
                 if (e.size == 0xFFFFFFFF && f + 8 <= fe) { e.size = U64(f); f += 8; }
                 if (e.compSize == 0xFFFFFFFF && f + 8 <= fe) { e.compSize = U64(f); f += 8; }
@@ -311,13 +317,16 @@ const ZipArchive::Entry* ZipArchive::find(std::string_view name) const {
 }
 
 std::vector<uint8_t> ZipArchive::read(const Entry& e, uint64_t maxSize) const {
-    if (e.localOffset + 30 > size_ || U32(data_ + e.localOffset) != 0x04034b50) Fail("bad local header");
+    if (size_ < 30 || e.localOffset > size_ - 30 || U32(data_ + e.localOffset) != 0x04034b50) Fail("bad local header");
     const uint8_t* h = data_ + e.localOffset;
     uint64_t start = e.localOffset + 30 + U16(h + 26) + U16(h + 28);
     if (start > size_ || e.compSize > size_ - start) Fail("zip entry out of range");
     if (e.size > maxSize) Fail("zip entry too large");
     const uint8_t* src = data_ + start;
-    if (e.method == 0) return std::vector<uint8_t>(src, src + e.compSize);
-    if (e.method == 8) return Inflate(src, size_t(e.compSize), size_t(e.size));
+    if (e.method == 0) {
+        if (e.compSize > maxSize) Fail("zip entry too large");
+        return std::vector<uint8_t>(src, src + e.compSize);
+    }
+    if (e.method == 8) return Inflate(src, size_t(e.compSize), size_t(e.size), size_t(maxSize));
     Fail("unsupported zip compression");
 }

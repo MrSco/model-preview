@@ -72,15 +72,6 @@ HRESULT SetString(HKEY root, const std::wstring& key, const wchar_t* name, const
     return HRESULT_FROM_WIN32(s);
 }
 
-HRESULT SetDword(HKEY root, const std::wstring& key, const wchar_t* name, DWORD value) {
-    HKEY h;
-    LSTATUS s = RegCreateKeyExW(root, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &h, nullptr);
-    if (s != ERROR_SUCCESS) return HRESULT_FROM_WIN32(s);
-    s = RegSetValueExW(h, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
-    RegCloseKey(h);
-    return HRESULT_FROM_WIN32(s);
-}
-
 std::wstring GetString(HKEY root, const std::wstring& key) {
     wchar_t buf[128];
     DWORD size = sizeof(buf);
@@ -234,10 +225,12 @@ bool IsElevated() {
 
 // The COM classes go machine-wide (HKLM) when we run elevated: Explorer's preview host
 // (prevhost.exe) and its isolated thumbnail host only activate machine-wide classes.
-// Without elevation they go per-user, which gives thumbnails (in-process) but no preview pane.
+// Without elevation we refuse: per-user classes only work when loaded inside Explorer itself, and
+// a file someone else made should never be parsed there.
 // The file type mappings are always per-user, where they take precedence over machine-wide ones.
 STDAPI DllRegisterServer() {
     const bool machine = IsElevated();
+    if (!machine) return HRESULT_FROM_WIN32(ERROR_ELEVATION_REQUIRED);
     const HKEY clsRoot = machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
     const std::wstring classes = L"Software\\Classes\\";
     const std::wstring path = ModulePath();
@@ -258,7 +251,9 @@ STDAPI DllRegisterServer() {
     ok(SetString(clsRoot, pk, nullptr, kPreviewName));
     ok(SetString(clsRoot, pk, L"DisplayName", kPreviewName));
     ok(SetString(clsRoot, pk, L"AppID", kPrevhostAppId));
-    ok(SetDword(clsRoot, pk, L"DisableLowILProcessIsolation", 1));
+    // Keep Windows' sandbox: prevhost.exe runs preview handlers at low integrity unless they opt out
+    // with DisableLowILProcessIsolation. Remove the opt-out an earlier version may have left.
+    RegDeleteKeyValueW(clsRoot, pk.c_str(), L"DisableLowILProcessIsolation");
     ok(SetString(clsRoot, pk + L"\\InprocServer32", nullptr, path));
     ok(SetString(clsRoot, pk + L"\\InprocServer32", L"ThreadingModel", L"Apartment"));
     ok(SetString(clsRoot, L"Software\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers", prev.c_str(),
@@ -267,9 +262,7 @@ STDAPI DllRegisterServer() {
     ok(SetString(clsRoot, tk, nullptr, kThumbName));
     ok(SetString(clsRoot, tk + L"\\InprocServer32", nullptr, path));
     ok(SetString(clsRoot, tk + L"\\InprocServer32", L"ThreadingModel", L"Apartment"));
-    // Per-user classes are invisible to the isolated thumbnail host, so they must run inside
-    // Explorer; GetThumbnail is guarded so a bad file cannot crash it.
-    if (!machine) ok(SetDword(clsRoot, tk, L"DisableProcessIsolation", 1));
+    RegDeleteKeyValueW(clsRoot, tk.c_str(), L"DisableProcessIsolation");  // stay in the thumbnail host
 
     // File type mappings. Explorer looks at the file type the extension is linked to (its ProgID,
     // e.g. F3D.stl or the default app's type) before the extension itself, and apps such as F3D

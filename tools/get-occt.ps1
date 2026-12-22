@@ -10,7 +10,12 @@ if (Test-Path (Join-Path $Dest 'lib\TKernel.lib')) { Write-Host "OpenCascade alr
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("occt-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-    python -m pip download netgen-occt-devel==7.8.1 netgen-occt==7.8.1 --no-deps --only-binary ':all:' `
+    # Pinned by hash: pip refuses anything but these exact files.
+    $req = Join-Path $tmp 'requirements.txt'
+    Set-Content $req -Encoding ascii -Value @(
+        'netgen-occt==7.8.1 --hash=sha256:f701705183832cf2497c6c9339886d95dede7be63187f06be89fa146f6463d09'
+        'netgen-occt-devel==7.8.1 --hash=sha256:fd27167a8e5e0f79c879e567624d594722e632e092873d8e16c4fa40cd68153c')
+    python -m pip download --require-hashes -r $req --no-deps --only-binary ':all:' `
         --platform win_amd64 --python-version 3.12 -d $tmp --quiet --disable-pip-version-check
     if ($LASTEXITCODE -ne 0) { throw 'pip download failed' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

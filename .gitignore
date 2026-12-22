@@ -1,3 +1,4 @@
 ﻿build/
+build-*/
 third_party/
 dist/

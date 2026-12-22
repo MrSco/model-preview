@@ -25,4 +25,5 @@ private:
     std::vector<Entry> entries_;
 };
 
-std::vector<uint8_t> Inflate(const uint8_t* src, size_t n, size_t expectedSize);
+// Throws when the output would pass maxSize, whatever size the archive claims (zip bombs).
+std::vector<uint8_t> Inflate(const uint8_t* src, size_t n, size_t expectedSize, size_t maxSize);

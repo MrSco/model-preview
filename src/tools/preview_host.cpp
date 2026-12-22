@@ -1,5 +1,9 @@
 // previewhost: exercises the installed handlers the way Explorer does, and saves what they draw.
 //   previewhost <model> <outPrefix> [width height]
+//   previewhost --dll <ModelPreview.dll> <model> <outPrefix> [width height [ms]]
+// With --dll the pane comes straight from that file, with nothing registered, and there is no
+// thumbnail. To try the pane inside the sandbox Explorer uses, run a copy marked low integrity:
+//   icacls previewhost-low.exe /setintegritylevel low
 // Writes <outPrefix>_pane.png (preview pane after loading), <outPrefix>_drag.png (after a
 // simulated rotate-drag) and <outPrefix>_thumb.png (through the shell's thumbnail API).
 #include <windows.h>
@@ -60,7 +64,37 @@ static bool Capture(HWND w, const std::wstring& path) {
     return ok;
 }
 
+// This process's integrity level, e.g. 0x1000 low, 0x2000 medium, 0x3000 high.
+static DWORD Integrity() {
+    HANDLE t = nullptr;
+    BYTE buf[128];
+    DWORD n = 0, rid = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return 0;
+    if (GetTokenInformation(t, TokenIntegrityLevel, buf, sizeof(buf), &n)) {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf)->Label.Sid;
+        rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+    }
+    CloseHandle(t);
+    return rid;
+}
+
+static HRESULT CreateFromDll(const wchar_t* dll, const CLSID& clsid, IPreviewHandler** out) {
+    HMODULE m = LoadLibraryW(dll);
+    if (!m) return HRESULT_FROM_WIN32(GetLastError());
+    auto get = reinterpret_cast<HRESULT(WINAPI*)(REFCLSID, REFIID, void**)>(GetProcAddress(m, "DllGetClassObject"));
+    if (!get) return E_FAIL;
+    ComPtr<IClassFactory> f;
+    HRESULT hr = get(clsid, IID_PPV_ARGS(&f));
+    return FAILED(hr) ? hr : f->CreateInstance(nullptr, IID_PPV_ARGS(out));
+}
+
 int wmain(int argc, wchar_t** argv) {
+    const wchar_t* dll = nullptr;
+    if (argc > 2 && wcscmp(argv[1], L"--dll") == 0) {
+        dll = argv[2];
+        argv += 2;
+        argc -= 2;
+    }
     if (argc < 3) {
         fwprintf(stderr, L"usage: previewhost <model> <outPrefix> [width height]\n");
         return 2;
@@ -78,10 +112,12 @@ int wmain(int argc, wchar_t** argv) {
     n = ARRAYSIZE(thumbClsid);
     AssocQueryStringW(ASSOCF_INIT_DEFAULTTOSTAR, ASSOCSTR_SHELLEXTENSION, ext,
                       L"{e357fccd-a995-4576-b01f-234630154e96}", thumbClsid, &n);
+    if (dll) wcscpy_s(prevClsid, L"{0C0921B3-F9B2-484C-9A65-4B2A03153517}");
+    wprintf(L"integrity level 0x%lx\n", Integrity());
     wprintf(L"%s preview handler: %s\n%s thumbnail provider: %s\n", ext, prevClsid, ext, thumbClsid);
 
     // Thumbnail through the shell, as Explorer asks for it.
-    {
+    if (!dll) {
         ComPtr<IShellItemImageFactory> fac;
         HBITMAP bmp = nullptr;
         HRESULT hr = SHCreateItemFromParsingName(file.c_str(), nullptr, IID_PPV_ARGS(&fac));
@@ -96,7 +132,8 @@ int wmain(int argc, wchar_t** argv) {
     CLSID clsid;
     if (FAILED(CLSIDFromString(prevClsid, &clsid))) return 1;
     ComPtr<IPreviewHandler> ph;
-    HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ph));
+    HRESULT hr = dll ? CreateFromDll(dll, clsid, &ph)
+                     : CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ph));
     wprintf(L"create preview handler: hr=0x%08lx\n", hr);
     if (FAILED(hr)) return 1;
     ComPtr<IInitializeWithStream> init;

@@ -2,6 +2,7 @@
 // without Autodesk's SDK. Shapes in their rest pose, with each material's base colour.
 #include <cstring>
 #include <new>
+#include <stdexcept>
 #include <vector>
 
 #include "../vendor/ufbx/ufbx.h"
@@ -44,6 +45,8 @@ bool LoadFbx(const uint8_t* data, size_t size, LoadedModel& r) {
     opts.ignore_animation = true;
     opts.ignore_embedded = true;
     opts.load_external_files = false;
+    opts.temp_allocator.memory_limit = size_t(2) << 30;
+    opts.result_allocator.memory_limit = size_t(2) << 30;
     ufbx_error err;
     ufbx_scene* scene = ufbx_load_memory(data, size, &opts, &err);
     if (!scene) {
@@ -58,10 +61,13 @@ bool LoadFbx(const uint8_t* data, size_t size, LoadedModel& r) {
     Mesh& m = r.mesh;
     bool anyColor = false;
     std::vector<uint32_t> tri;
+    uint64_t work = 0;  // the same mesh can be placed by many nodes
     for (size_t ni = 0; ni < scene->nodes.count; ni++) {
         const ufbx_node* node = scene->nodes.data[ni];
         const ufbx_mesh* mesh = node->mesh;
         if (!mesh || !node->visible) continue;
+        work += 16 + mesh->faces.count + mesh->num_indices;
+        if (work > 600'000'000) throw std::runtime_error("it repeats its parts too many times.");
         tri.resize(mesh->max_face_triangles * 3);
         const bool vcol = mesh->vertex_color.exists;
         // Per-instance materials when the node has them, else the mesh's own.
