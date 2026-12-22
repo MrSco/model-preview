@@ -16,7 +16,9 @@ const wchar_t* kExtensions[] = {L".stl", L".3mf", L".step", L".stp", L".igs", L"
                                 L".gltf", L".fbx", L".obj", L".ply"};
 const wchar_t kPreviewHandlerKey[] = L"{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 const wchar_t kThumbnailKey[] = L"{e357fccd-a995-4576-b01f-234630154e96}";
-const wchar_t kPrevhostAppId[] = L"{6d2b5079-2f0b-48dd-ab7f-97cec514d30b}";  // 64-bit prevhost.exe
+// A preview host of our own. Previewers that share Windows' AppID share one process, and ours gives up
+// its rights (EnterSandbox in preview.cpp), which PDF or Office previewers may not expect.
+const wchar_t kPrevhostAppId[] = L"{B5B6B1D0-6C0B-4B0E-9C55-3E1D7A4F2C81}";  // 64-bit prevhost.exe
 const wchar_t kPreviewName[] = L"Model Preview 3D preview handler";
 const wchar_t kThumbName[] = L"Model Preview 3D thumbnail provider";
 // Where machine-wide mappings we replaced are kept (value name = key path, data = old CLSID).
@@ -251,6 +253,10 @@ STDAPI DllRegisterServer() {
     ok(SetString(clsRoot, pk, nullptr, kPreviewName));
     ok(SetString(clsRoot, pk, L"DisplayName", kPreviewName));
     ok(SetString(clsRoot, pk, L"AppID", kPrevhostAppId));
+    wchar_t sys[MAX_PATH];
+    if (!GetSystemDirectoryW(sys, ARRAYSIZE(sys))) return HRESULT_FROM_WIN32(GetLastError());
+    ok(SetString(clsRoot, classes + L"AppID\\" + kPrevhostAppId, nullptr, kPreviewName));
+    ok(SetString(clsRoot, classes + L"AppID\\" + kPrevhostAppId, L"DllSurrogate", std::wstring(sys) + L"\\prevhost.exe"));
     // Keep Windows' sandbox: prevhost.exe runs preview handlers at low integrity unless they opt out
     // with DisableLowILProcessIsolation. Remove the opt-out an earlier version may have left.
     RegDeleteKeyValueW(clsRoot, pk.c_str(), L"DisableLowILProcessIsolation");
@@ -315,6 +321,7 @@ STDAPI DllUnregisterServer() {
     for (HKEY r : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {  // HKLM only succeeds when elevated
         RegDeleteTreeW(r, (classes + L"CLSID\\" + prev).c_str());
         RegDeleteTreeW(r, (classes + L"CLSID\\" + thumb).c_str());
+        RegDeleteTreeW(r, (classes + L"AppID\\" + kPrevhostAppId).c_str());
         RegDeleteKeyValueW(r, L"Software\\Microsoft\\Windows\\CurrentVersion\\PreviewHandlers", prev.c_str());
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);

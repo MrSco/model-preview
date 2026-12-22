@@ -13,7 +13,7 @@ A preview runs as soon as someone selects a file, so every model is treated as h
 | Problem | Fix |
 | --- | --- |
 | A STEP file could make StepMesher open other files, including `//server/share` paths, which can send the user's Windows sign-in hash to that server | The model is read as a stream and OpenCascade's file system refuses every other file |
-| The preview pane opted out of the low-integrity sandbox | It no longer does. Opt-outs left by an older version are removed |
+| The preview pane opted out of the low-integrity sandbox, and file managers other than Explorer start the preview host without one | No opt-out, and the previewer drops its own process to low integrity before reading a file. It has a preview host to itself, so other previewers aren't affected |
 | Unelevated registration loaded thumbnails inside Explorer | Unelevated registration is refused |
 | GLB: counts and offsets were trusted, so a crafted file read outside its data | Every accessor is checked, without overflow, before use |
 | ZIP: 64-bit offsets could wrap and read outside the file; decompressed size was not limited | Overflow-safe checks; hard limits per entry and per file |
@@ -29,6 +29,9 @@ A preview runs as soon as someone selects a file, so every model is treated as h
 ## Known limits
 
 - `ModelPreview.exe`, the double-click viewer, runs the same readers without the low-integrity sandbox.
+- Thumbnails are made in Windows' separate thumbnail host, which runs with the user's normal rights.
+- Low integrity stops a process changing the user's files, not reading them or using the network.
+- If a file manager loads the previewer into itself instead of using the preview host, there is no sandbox.
 - OpenCascade itself has not been fuzzed here. It runs in its own process, inside the caller's sandbox.
 - The CAD mesh cache is named by a 64-bit hash that is not collision-proof: a crafted file could show another
   cached model's shape.

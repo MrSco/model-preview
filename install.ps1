@@ -8,6 +8,8 @@ param([switch] $ClearThumbnailCache)
 $ErrorActionPreference = 'Stop'
 
 $build = Join-Path $PSScriptRoot 'build'
+# Visual Studio builds put their output one folder further down.
+if (Test-Path "$build\Release\ModelPreview.dll") { $build = "$build\Release" }
 if (-not (Test-Path "$build\ModelPreview.dll")) { throw "Build first: build.cmd (see README)" }
 
 $root = Join-Path $env:LOCALAPPDATA 'Programs\ModelPreview'
@@ -36,6 +38,10 @@ Write-Host 'Windows will ask for administrator approval to register the handlers
 $proc = Start-Process cmd.exe -ArgumentList $cmd -Verb RunAs -Wait -PassThru -WindowStyle Hidden
 if ($proc.ExitCode -ne 0) { throw "regsvr32 failed with exit code $($proc.ExitCode)" }
 
+# Preview and thumbnail hosts keep the old version loaded. Windows starts new ones when needed.
+Get-Process prevhost, dllhost -ErrorAction SilentlyContinue |
+    Where-Object { try { $_.Modules.ModuleName -contains 'ModelPreview.dll' } catch { $false } } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
 # Old versions may still be loaded by Explorer; delete whatever is free now.
 foreach ($p in $previous) { Remove-Item $p.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 

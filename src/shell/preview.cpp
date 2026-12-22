@@ -48,6 +48,39 @@ std::wstring Thousands(size_t n) {
     return s;
 }
 
+// Explorer starts prevhost.exe with low integrity, but other file managers (RustyFiles, for one)
+// start it with a plain CoCreateInstance, which gives it all of the user's rights. So take those
+// away ourselves before looking at a file: a low-integrity process can't write to the user's files
+// or settings. It can't be undone, and only applies to the preview host, never to a program that
+// loaded us into itself. False = we are in the host and couldn't.
+bool EnterSandbox() {
+    wchar_t exe[MAX_PATH];
+    const DWORD len = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    const wchar_t* name = wcsrchr(exe, L'\\');
+    if (!len || len >= ARRAYSIZE(exe) || !name || _wcsicmp(name + 1, L"prevhost.exe") != 0) return true;
+
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &token)) return false;
+    alignas(TOKEN_MANDATORY_LABEL) BYTE buf[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
+    DWORD n = 0;
+    bool ok = false;
+    if (GetTokenInformation(token, TokenIntegrityLevel, buf, sizeof(buf), &n)) {
+        PSID have = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf)->Label.Sid;
+        ok = *GetSidSubAuthority(have, *GetSidSubAuthorityCount(have) - 1u) <= SECURITY_MANDATORY_LOW_RID;
+    }
+    if (!ok) {
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+        DWORD size = sizeof(sid);
+        TOKEN_MANDATORY_LABEL low{};
+        low.Label.Attributes = SE_GROUP_INTEGRITY;
+        low.Label.Sid = sid;
+        ok = CreateWellKnownSid(WinLowLabelSid, nullptr, sid, &size) &&
+             SetTokenInformation(token, TokenIntegrityLevel, &low, sizeof(low) + size);
+    }
+    CloseHandle(token);
+    return ok;
+}
+
 // Shared between the pane and its loader thread, so either can go away first.
 struct LoadJob {
     std::vector<uint8_t> bytes;
@@ -499,6 +532,7 @@ public:
     IFACEMETHODIMP DoPreview() override {
         DebugLog("DoPreview pane=%p stream=%p parent=%p", pane_.get(), stream_, parent_);
         if (pane_ || !stream_ || !parent_) return E_FAIL;
+        if (!EnterSandbox()) return E_ACCESSDENIED;
         std::vector<uint8_t> bytes;
         HRESULT hr = ReadAll(stream_, bytes);
         DebugLog("ReadAll hr=0x%08lx bytes=%zu", hr, bytes.size());

@@ -1,6 +1,9 @@
 // previewhost: exercises the installed handlers the way Explorer does, and saves what they draw.
 //   previewhost <model> <outPrefix> [width height]
 //   previewhost --dll <ModelPreview.dll> <model> <outPrefix> [width height [ms]]
+//   previewhost --local <outPrefix> <model>...
+// With --local each model in turn goes through Windows' preview host (prevhost.exe), started the way
+// other file managers start it, and the host's integrity level is printed: 0x1000 is sandboxed.
 // With --dll the pane comes straight from that file, with nothing registered, and there is no
 // thumbnail. To try the pane inside the sandbox Explorer uses, run a copy marked low integrity:
 //   icacls previewhost-low.exe /setintegritylevel low
@@ -65,11 +68,11 @@ static bool Capture(HWND w, const std::wstring& path) {
 }
 
 // This process's integrity level, e.g. 0x1000 low, 0x2000 medium, 0x3000 high.
-static DWORD Integrity() {
+static DWORD Integrity(HANDLE process = GetCurrentProcess()) {
     HANDLE t = nullptr;
     BYTE buf[128];
     DWORD n = 0, rid = 0;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return 0;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &t)) return 0;
     if (GetTokenInformation(t, TokenIntegrityLevel, buf, sizeof(buf), &n)) {
         PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf)->Label.Sid;
         rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
@@ -88,7 +91,61 @@ static HRESULT CreateFromDll(const wchar_t* dll, const CLSID& clsid, IPreviewHan
     return FAILED(hr) ? hr : f->CreateInstance(nullptr, IID_PPV_ARGS(out));
 }
 
+static int RunLocal(const std::wstring& prefix, int count, wchar_t** files) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"PreviewHostLocal";
+    RegisterClassW(&wc);
+    HWND host = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 40,
+                                40, 520, 600, nullptr, nullptr, wc.hInstance, nullptr);
+    ShowWindow(host, SW_SHOWNOACTIVATE);
+    int bad = 0;
+    for (int i = 0; i < count; i++) {
+        wchar_t id[64] = L"";
+        DWORD n = ARRAYSIZE(id), pid = 0;
+        AssocQueryStringW(ASSOCF_INIT_DEFAULTTOSTAR, ASSOCSTR_SHELLEXTENSION, PathFindExtensionW(files[i]),
+                          L"{8895b1c6-b41f-4c1c-a562-0d564250836f}", id, &n);
+        CLSID clsid{};
+        CLSIDFromString(id, &clsid);
+        ComPtr<IPreviewHandler> ph;
+        ComPtr<IInitializeWithStream> init;
+        ComPtr<IStream> stream;
+        RECT rc{0, 0, 520, 600};
+        HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&ph)), hrInit = E_FAIL, hrShow = E_FAIL;
+        if (SUCCEEDED(hr)) hr = ph.As(&init);
+        if (SUCCEEDED(hr)) hr = SHCreateStreamOnFileEx(files[i], STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &stream);
+        if (SUCCEEDED(hr)) hrInit = init->Initialize(stream.Get(), STGM_READ);
+        if (SUCCEEDED(hrInit)) {
+            ph->SetWindow(host, &rc);
+            hrShow = ph->DoPreview();
+        }
+        Pump(2500);
+        HWND pane = GetWindow(host, GW_CHILD);
+        DWORD level = 0;
+        if (pane) {
+            GetWindowThreadProcessId(pane, &pid);
+            if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+                level = Integrity(p);
+                CloseHandle(p);
+            }
+            Capture(pane, prefix + std::to_wstring(i) + L".png");
+        }
+        wprintf(L"%s: create=0x%08lx init=0x%08lx show=0x%08lx host pid %lu integrity 0x%lx\n", PathFindFileNameW(files[i]), hr,
+                hrInit, hrShow, pid, level);
+        if (FAILED(hrShow) || !pane) bad++;
+        if (ph) ph->Unload();
+    }
+    DestroyWindow(host);
+    return bad;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc > 3 && wcscmp(argv[1], L"--local") == 0) {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        return RunLocal(argv[2], argc - 3, argv + 3);
+    }
     const wchar_t* dll = nullptr;
     if (argc > 2 && wcscmp(argv[1], L"--dll") == 0) {
         dll = argv[2];
