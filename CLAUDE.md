@@ -1,0 +1,35 @@
+# Model Preview (our fork)
+
+3D models in the Windows preview pane and as thumbnails: STL/3MF (printing), STEP/IGES (CAD), GLB/FBX/OBJ/PLY
+(games). A hardened fork of LuckyBelly/model-preview 1.3.0 (MIT: keep LICENSE and its notice).
+
+## Rules
+
+- Follow the rules at the top of `SECURITY.md`: open nothing a file names, keep the sandbox on, check every size and
+  offset, limit time and memory. Every fix or new reader gets a broken file in `tests/hostile.cpp`.
+- Nothing is pushed or published without the owner's explicit OK. The `upstream` remote is fetch-only.
+- Work is on the `hardening` branch; `main` follows upstream.
+- The owner uses RustyFiles, not File Explorer. It starts previewers with a plain `CoCreateInstance`, remembers for
+  each file type whether there is a previewer until it is restarted, and shows a still thumbnail when there is none.
+
+## Build, test, install
+
+```powershell
+.\tools\get-occt.ps1                       # once: OpenCascade, for STEP
+.\build.cmd third_party\occt               # Release into build\
+.\tools\copy-deps.ps1 -Exe .\build\StepMesher.exe -OcctBin .\third_party\occt\bin
+ctest --test-dir build --output-on-failure -j4
+.\install.ps1                              # replaces the installed copy; needs administrator rights
+.\build\previewhost.exe --local out\p a.stl b.3mf   # the pane as RustyFiles starts it; expect integrity 0x1000
+.\build\modelrender.exe a.stl a.png 512    # the picture alone
+```
+
+AddressSanitizer and fuzzing: see README, Tests.
+
+## Plan
+
+1. GPU drawing (Direct3D 11), falling back to the CPU renderer
+2. Textures for GLB and FBX
+3. Switching between Bambu/Orca plates
+4. Animation
+5. Code signing, a name of its own, then a first public release
