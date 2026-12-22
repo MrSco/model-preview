@@ -2,6 +2,9 @@
 
 # Model Preview: 3D models in Windows Explorer
 
+> **No longer developed.** The work continues in [MrSco/ShellThumbs](https://github.com/MrSco/ShellThumbs), which previews
+> these 3D formats and many other file types. Run `uninstall.ps1` or the uninstaller here before you switch.
+
 Windows 11 no longer ships 3D Viewer, so File Explorer can't show what's in a model file any more.
 Model Preview brings that back for 3D printing, CAD and 3D scene files:
 
