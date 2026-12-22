@@ -49,6 +49,21 @@ jobs:
           $out
           if (-not ($out -match 'format=STEP tris=')) { throw 'STEP meshing failed' }
 
+      - name: Install, preview and uninstall
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*-classic.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""' -Wait -PassThru
+          if ($p.ExitCode) { throw "setup exit code $($p.ExitCode)" }
+          $app = "$env:ProgramFiles\Model Preview"
+          $out = & build\previewhost.exe --local ci docs\demo\gear.stl docs\demo\vase.3mf docs\demo\bracket.step 2>&1 | Out-String
+          $out
+          if (([regex]::Matches($out, 'show=0x00000000 .*integrity 0x1000')).Count -ne 3) { throw 'previews did not open in the sandbox' }
+          $p = Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          Start-Sleep 5
+          if (Test-Path "$app\ModelPreview.dll") { throw 'uninstall left the DLL behind' }
+          if (Test-Path 'HKLM:\Software\Classes\CLSID\{0C0921B3-F9B2-484C-9A65-4B2A03153517}') { throw 'uninstall left the handler registered' }
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installer

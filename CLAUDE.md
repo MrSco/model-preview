@@ -7,9 +7,9 @@
 
 - Follow the rules at the top of `SECURITY.md`: open nothing a file names, keep the sandbox on, check every size and
   offset, limit time and memory. Every fix or new reader gets a broken file in `tests/hostile.cpp`.
-- Nothing is pushed or published without the owner's explicit OK. The `upstream` remote is fetch-only.
-- Work is on the `hardening` branch; `main` follows upstream.
-- The owner uses RustyFiles, not File Explorer. It starts previewers with a plain `CoCreateInstance`, remembers for
+- Push, tag or publish only when asked to. `origin` is MrSco/model-preview; the `upstream` remote is fetch-only.
+- `main` is the released fork; `upstream/main` is the original.
+- Test in RustyFiles as well as File Explorer. RustyFiles starts previewers with a plain `CoCreateInstance`, remembers for
   each file type whether there is a previewer until it is restarted, and shows a still thumbnail when there is none.
 
 ## Build, test, install
@@ -32,4 +32,4 @@ AddressSanitizer and fuzzing: see README, Tests.
 2. Textures for GLB and FBX
 3. Switching between Bambu/Orca plates
 4. Animation
-5. Code signing, a name of its own, then a first public release
+5. Code signing, and perhaps a name of its own

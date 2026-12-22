@@ -21,9 +21,9 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Model Preview setup")]
-[assembly: AssemblyCompany("Chainreactor")]
+[assembly: AssemblyCompany("MrSco")]
 [assembly: AssemblyProduct("Model Preview")]
-[assembly: AssemblyCopyright("© 2026 Chainreactor. MIT licence.")]
+[assembly: AssemblyCopyright("© 2026 Chainreactor, MrSco. MIT licence.")]
 
 static class Program
 {
@@ -131,7 +131,7 @@ class SetupForm : Form
     readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 16 };
     Point dragFrom;
     PointF mouse;
-    readonly Image icon, wordmark;
+    readonly Image icon;
 
     // Hit areas, in layout units.
     static readonly RectangleF CloseBox = new RectangleF(722, 12, 26, 26);
@@ -153,7 +153,6 @@ class SetupForm : Form
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         icon = Image.FromStream(Program.Resource("icon.png"));
-        wordmark = Image.FromStream(Program.Resource("wordmark.png"));
 
         MouseDown += (s, e) => dragFrom = e.Location;
         MouseMove += (s, e) =>
@@ -465,15 +464,12 @@ class SetupForm : Form
             }
         }
 
-        // made by
-        float wh = 11f, ww = wordmark.Width * wh / wordmark.Height;
-        float wx = 728 - ww, wy = 424;
-        g.DrawImage(wordmark, wx, wy, ww, wh);
+        // credit
         using (var f = new Font("Segoe UI", 11f, GraphicsUnit.Pixel))
         using (var b = new SolidBrush(InkSoft))
         {
-            var sz = g.MeasureString("made by", f);
-            g.DrawString("made by", f, b, wx - sz.Width - 4, wy - 3);
+            var fmt = new StringFormat { Alignment = StringAlignment.Far };
+            g.DrawString("MrSco's fork of Model Preview by Chainreactor", f, b, new RectangleF(392, 421, 336, 18), fmt);
         }
     }
 

@@ -5,19 +5,20 @@
 #define Build "..\build"
 ; Set in CMakeLists.txt (project VERSION) and read back from the built DLL.
 #define AppVersion GetStringFileInfo(Build + "\ModelPreview.dll", "ProductVersion")
-#define RepoUrl "https://github.com/LuckyBelly/model-preview"
+#define RepoUrl "https://github.com/MrSco/model-preview"
 
 [Setup]
+; The same id as the original Model Preview, whose handlers and folder this shares: installing one replaces the other.
 AppId={{6F3A8E52-4C1D-4B7A-9E0B-2D5C8A71F3E4}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=Chainreactor
+AppPublisher=MrSco
 AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
-AppCopyright=© 2026 Chainreactor. MIT licence.
-VersionInfoCompany=Chainreactor
+AppCopyright=© 2026 Chainreactor, MrSco. MIT licence.
+VersionInfoCompany=MrSco
 VersionInfoDescription={#AppName} setup
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
@@ -52,6 +53,9 @@ Source: "{#Build}\StepMesher.exe"; DestDir: "{app}"; Flags: ignoreversion restar
 Source: "{#Build}\*.dll"; Excludes: "ModelPreview.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\src\vendor\cgltf\LICENSE"; DestDir: "{app}"; DestName: "LICENSE_cgltf.txt"; Flags: ignoreversion
+Source: "..\src\vendor\ufbx\LICENSE"; DestDir: "{app}"; DestName: "LICENSE_ufbx.txt"; Flags: ignoreversion
+Source: "..\SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "brand\ModelPreview.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\third_party\occt\LICENSE_OCCT.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
@@ -140,21 +144,21 @@ Root: HKLM; Subkey: "Software\Classes\Applications\ModelPreview.exe\SupportedTyp
 Root: HKLM; Subkey: "Software\Classes\Applications\ModelPreview.exe\SupportedTypes"; ValueType: string; ValueName: ".obj"; ValueData: ""
 Root: HKLM; Subkey: "Software\Classes\Applications\ModelPreview.exe\SupportedTypes"; ValueType: string; ValueName: ".ply"; ValueData: ""
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\ModelPreview.exe"; ValueType: string; ValueData: "{app}\ModelPreview.exe"; Flags: uninsdeletekey
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Model Preview"; Flags: uninsdeletekey
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Look at 3D models (STL, 3MF, STEP, IGES, GLB, FBX, OBJ, PLY): drag to rotate, scroll to zoom."
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".stl"; ValueData: "ModelPreview.stl"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".3mf"; ValueData: "ModelPreview.3mf"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".step"; ValueData: "ModelPreview.step"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".stp"; ValueData: "ModelPreview.step"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".igs"; ValueData: "ModelPreview.iges"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".iges"; ValueData: "ModelPreview.iges"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".glb"; ValueData: "ModelPreview.glb"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gltf"; ValueData: "ModelPreview.gltf"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".fbx"; ValueData: "ModelPreview.fbx"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".obj"; ValueData: "ModelPreview.obj"
-Root: HKLM; Subkey: "Software\Chainreactor\Model Preview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ply"; ValueData: "ModelPreview.ply"
-Root: HKLM; Subkey: "Software\Chainreactor"; Flags: uninsdeletekeyifempty
-Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Model Preview"; ValueData: "Software\Chainreactor\Model Preview\Capabilities"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Model Preview"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Look at 3D models (STL, 3MF, STEP, IGES, GLB, FBX, OBJ, PLY): drag to rotate, scroll to zoom."
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".stl"; ValueData: "ModelPreview.stl"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".3mf"; ValueData: "ModelPreview.3mf"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".step"; ValueData: "ModelPreview.step"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".stp"; ValueData: "ModelPreview.step"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".igs"; ValueData: "ModelPreview.iges"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".iges"; ValueData: "ModelPreview.iges"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".glb"; ValueData: "ModelPreview.glb"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gltf"; ValueData: "ModelPreview.gltf"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".fbx"; ValueData: "ModelPreview.fbx"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".obj"; ValueData: "ModelPreview.obj"
+Root: HKLM; Subkey: "Software\ModelPreview\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ply"; ValueData: "ModelPreview.ply"
+Root: HKLM; Subkey: "Software\ModelPreview"; Flags: uninsdeletekeyifempty
+Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Model Preview"; ValueData: "Software\ModelPreview\Capabilities"; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{autoprograms}\Model Preview"; Filename: "{app}\ModelPreview.exe"; Comment: "Look at 3D models"

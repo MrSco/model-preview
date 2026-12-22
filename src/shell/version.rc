@@ -26,10 +26,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "Chainreactor"
+            VALUE "CompanyName", "MrSco"
             VALUE "FileDescription", MP_DESCRIPTION
             VALUE "FileVersion", STR(MP_VERSION_STR)
-            VALUE "LegalCopyright", "\xa9 2026 Chainreactor. MIT licence."
+            VALUE "LegalCopyright", "\xa9 2026 Chainreactor, MrSco. MIT licence."
             VALUE "ProductName", "Model Preview"
             VALUE "ProductVersion", STR(MP_VERSION_STR)
         END

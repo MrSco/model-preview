@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # The one place the version is set: the installer reads it back from ModelPreview.dll.
-project(ModelPreview VERSION 1.3.0 LANGUAGES C CXX RC)
+project(ModelPreview VERSION 1.4.0 LANGUAGES C CXX RC)
 set(MP_VERSION_DEFS MP_VER_MAJOR=${PROJECT_VERSION_MAJOR} MP_VER_MINOR=${PROJECT_VERSION_MINOR}
     MP_VER_PATCH=${PROJECT_VERSION_PATCH} MP_VERSION_STR=${PROJECT_VERSION})
 

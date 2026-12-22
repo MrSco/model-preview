@@ -13,15 +13,16 @@ Model Preview brings that back for 3D printing, CAD and 3D scene files:
 
 ![File Explorer showing thumbnails of a STEP bracket, an STL gear and a two-colour 3MF vase, with the vase in the preview pane](docs/explorer-3mf.jpg)
 
-Made by Chainreactor and shared under the MIT licence.
-Bug reports and pull requests are welcome.
+Shared under the MIT licence. Bug reports and pull requests are welcome.
 
-> **This is a modified copy** of [LuckyBelly/model-preview](https://github.com/LuckyBelly/model-preview) 1.3.0,
-> hardened against hostile files. [SECURITY.md](SECURITY.md) lists what changed. It has no releases of its own yet.
+> **This is a fork** of [LuckyBelly/model-preview](https://github.com/LuckyBelly/model-preview) 1.3.0 by Chainreactor,
+> who wrote the original. It is hardened against hostile files and draws with the graphics card.
+> [SECURITY.md](SECURITY.md) lists the fixes and the known limits. The two share the same Windows registrations, so
+> installing one replaces the other. Please report problems with this version here, not to the original author.
 
 ## Install
 
-1. Download `ModelPreviewSetup-<version>.exe` from [Releases](https://github.com/LuckyBelly/model-preview/releases/latest).
+1. Download `ModelPreviewSetup-<version>.exe` from [Releases](https://github.com/MrSco/model-preview/releases/latest).
 2. Run it, choose the options and click **Install**, then approve the administrator prompt. Until the installer is
    code-signed, Windows SmartScreen may say it "prevented an unrecognized app from starting": click
    **More info → Run anyway**.
@@ -55,7 +56,7 @@ wins, run this in PowerShell:
 ```
 
 It opens a short report of which handler Explorer picks for each file type and where each one is registered.
-Paste it into an [issue](https://github.com/LuckyBelly/model-preview/issues). Ticking **Open these files with
+Paste it into an [issue](https://github.com/MrSco/model-preview/issues). Ticking **Open these files with
 Model Preview** also fixes it, because Explorer looks at the default app's file type first.
 
 ### Why does it say the file "could harm your computer"?
@@ -109,8 +110,7 @@ The preview pane draws with Direct3D 11 and falls back to a multithreaded CPU ra
 To build the installer locally instead, run `.\package.cmd`, which writes `dist\ModelPreviewSetup-<version>.exe`
 (needs Inno Setup 6: `winget install JRSoftware.InnoSetup`).
 
-Branding: `python tools\make-brand.py` regenerates the icon and installer images in `installer\brand\`
-from `assets\`. `tools\make-demo-models.py` builds the demo models in the screenshot (needs build123d).
+Branding: `python tools\make-brand.py` regenerates the icon and installer images in `installer\brand\`. `tools\make-demo-models.py` builds the demo models in the screenshot (needs build123d).
 
 ## Build
 

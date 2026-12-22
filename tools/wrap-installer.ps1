@@ -16,7 +16,6 @@ $info = Join-Path ([IO.Path]::GetTempPath()) "ModelPreviewSetup-version.cs"
 Remove-Item $out -ErrorAction SilentlyContinue
 & $csc /nologo /optimize+ /target:winexe "/out:$out" "/win32icon:$root\installer\brand\ModelPreview.ico" `
     "/resource:$core,setup.core" "/resource:$root\installer\brand\icon-512.png,icon.png" `
-    "/resource:$root\assets\chainreactor-wordmark.png,wordmark.png" `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
     "$root\installer\setup\ModelPreviewSetup.cs" $info
 if ($LASTEXITCODE) { throw "csc failed" }

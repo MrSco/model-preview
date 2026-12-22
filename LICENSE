@@ -1,6 +1,7 @@
 MIT License
 
 Copyright (c) 2026 Chainreactor
+Copyright (c) 2026 MrSco (changes in this fork)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -26,3 +27,6 @@ Model Preview's installer also ships OpenCascade Technology (OCCT) 7.8.1 DLLs,
 used by StepMesher.exe to read STEP files. OCCT is licensed under the GNU LGPL
 2.1 with the Open CASCADE exception; see LICENSE_OCCT.txt and
 https://dev.opencascade.org/resources/licensing
+
+cgltf and ufbx are built in, both under the MIT licence: see src/vendor/*/LICENSE
+(LICENSE_cgltf.txt and LICENSE_ufbx.txt in an installed copy).
