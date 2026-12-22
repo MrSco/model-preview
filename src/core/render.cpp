@@ -67,9 +67,12 @@ void RasterBand(const Mesh& m, const std::vector<P>& pv, float scale, uint32_t d
         int y0 = std::max(band0, int(std::ceil(miny - 0.5f)));
         int y1 = std::min(band1 - 1, int(std::floor(maxy - 0.5f)));
         if (x0 > x1 || y0 > y1) continue;
-        float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
-        if (std::fabs(area) < 1e-12f) continue;
-        float inv = 1.f / area;
+        // Doubles: on long thin triangles, float rounding here is as big as the triangle is wide, and
+        // the wrong depths show up as streaks across flat faces.
+        const double ax = A.x, ay = A.y, bx = B.x, by = B.y, cx = C.x, cy = C.y;
+        const double area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if (std::fabs(area) < 1e-12) continue;
+        const double inv = 1 / area;
 
         // Normal from screen-space edges: screen y points down, so flip it; depth scaled to pixels.
         V3 e1{B.x - A.x, -(B.y - A.y), (B.z - A.z) * scale};
@@ -78,16 +81,16 @@ void RasterBand(const Mesh& m, const std::vector<P>& pv, float scale, uint32_t d
         if (hasColor && m.triColor[i]) base = m.triColor[i];
         uint32_t col = Shade(base, Norm(Cross(e1, e2)));
 
-        float d0x = -(C.y - B.y) * inv, d1x = -(A.y - C.y) * inv;
+        const double d0x = -(cy - by) * inv, d1x = -(ay - cy) * inv;
         for (int py = y0; py <= y1; py++) {
-            float fy = py + 0.5f, fx = x0 + 0.5f;
-            float w0 = ((C.x - B.x) * (fy - B.y) - (C.y - B.y) * (fx - B.x)) * inv;
-            float w1 = ((A.x - C.x) * (fy - C.y) - (A.y - C.y) * (fx - C.x)) * inv;
+            const double fy = py + 0.5, fx = x0 + 0.5;
+            double w0 = ((cx - bx) * (fy - by) - (cy - by) * (fx - bx)) * inv;
+            double w1 = ((ax - cx) * (fy - cy) - (ay - cy) * (fx - cx)) * inv;
             size_t row = size_t(py) * W;
             for (int px = x0; px <= x1; px++, w0 += d0x, w1 += d1x) {
-                float w2 = 1.f - w0 - w1;
-                if (w0 < -1e-6f || w1 < -1e-6f || w2 < -1e-6f) continue;
-                float z = w0 * A.z + w1 * B.z + w2 * C.z;
+                const double w2 = 1 - w0 - w1;
+                if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue;
+                const float z = float(w0 * A.z + w1 * B.z + w2 * C.z);
                 size_t k = row + px;
                 if (z > t.z[k]) {
                     t.z[k] = z;
@@ -105,6 +108,42 @@ inline uint32_t Darken(uint32_t c, float f) {
 
 }  // namespace
 
+Camera MakeCamera(const Mesh& mesh, const Bounds& bounds, const ViewParams& view, int W, int H) {
+    Camera k{};
+    k.center = {(bounds.min.x + bounds.max.x) * 0.5f, (bounds.min.y + bounds.max.y) * 0.5f,
+                (bounds.min.z + bounds.max.z) * 0.5f};
+    float R = 0.5f * std::sqrt(Dot(Sub(bounds.max, bounds.min), Sub(bounds.max, bounds.min)));
+    if (R <= 0) R = 1;
+    float cp = std::cos(view.pitch), sp = std::sin(view.pitch);
+    float cy = std::cos(view.yaw), sy = std::sin(view.yaw);
+    k.eye = {cp * cy, cp * sy, sp};
+    k.right = {-sy, cy, 0};
+    k.up = Cross(k.right, V3{-k.eye.x, -k.eye.y, -k.eye.z});
+
+    const float minDim = float(std::min(W, H));
+    if (view.tightFit) {
+        float mnx = FLT_MAX, mny = FLT_MAX, mxx = -FLT_MAX, mxy = -FLT_MAX;
+        for (uint32_t i : mesh.idx) {
+            V3 d = Sub(mesh.verts[i], k.center);
+            float x = Dot(d, k.right), y = Dot(d, k.up);
+            mnx = std::min(mnx, x);
+            mxx = std::max(mxx, x);
+            mny = std::min(mny, y);
+            mxy = std::max(mxy, y);
+        }
+        float ex = std::max(mxx - mnx, 1e-6f), ey = std::max(mxy - mny, 1e-6f);
+        k.scale = std::min(W * 0.86f / ex, H * 0.86f / ey);
+        k.ox = (mnx + mxx) * 0.5f;
+        k.oy = (mny + mxy) * 0.5f;
+    } else {
+        k.scale = minDim * 0.46f / R;
+    }
+    k.scale *= view.zoom;
+    k.cx = W * 0.5f + view.panX * minDim;
+    k.cy = H * 0.5f + view.panY * minDim;
+    return k;
+}
+
 void RenderMesh(const Mesh& mesh, const Bounds& bounds, const ViewParams& view, const RenderOptions& opt,
                 std::vector<uint32_t>& out) {
     const int ss = std::clamp(opt.supersample, 1, 4);
@@ -112,45 +151,12 @@ void RenderMesh(const Mesh& mesh, const Bounds& bounds, const ViewParams& view, 
     out.assign(size_t(std::max(0, opt.width)) * std::max(0, opt.height), 0);
     if (!bounds.valid || mesh.empty() || opt.width <= 0 || opt.height <= 0) return;
 
-    V3 c{(bounds.min.x + bounds.max.x) * 0.5f, (bounds.min.y + bounds.max.y) * 0.5f,
-         (bounds.min.z + bounds.max.z) * 0.5f};
-    float R = 0.5f * std::sqrt(Dot(Sub(bounds.max, bounds.min), Sub(bounds.max, bounds.min)));
-    if (R <= 0) R = 1;
-
-    float cp = std::cos(view.pitch), sp = std::sin(view.pitch);
-    float cy = std::cos(view.yaw), sy = std::sin(view.yaw);
-    V3 eye{cp * cy, cp * sy, sp};
-    V3 right{-sy, cy, 0};
-    V3 up = Cross(right, V3{-eye.x, -eye.y, -eye.z});
-
+    const Camera cam = MakeCamera(mesh, bounds, view, W, H);
+    const float s = cam.scale;
     std::vector<P> pv(mesh.verts.size());
     for (size_t i = 0; i < pv.size(); i++) {
-        V3 d = Sub(mesh.verts[i], c);
-        pv[i] = {Dot(d, right), Dot(d, up), Dot(d, eye)};
-    }
-
-    const float minDim = float(std::min(W, H));
-    float s, ox = 0, oy = 0;
-    if (view.tightFit) {
-        float mnx = FLT_MAX, mny = FLT_MAX, mxx = -FLT_MAX, mxy = -FLT_MAX;
-        for (uint32_t i : mesh.idx) {
-            mnx = std::min(mnx, pv[i].x);
-            mxx = std::max(mxx, pv[i].x);
-            mny = std::min(mny, pv[i].y);
-            mxy = std::max(mxy, pv[i].y);
-        }
-        float ex = std::max(mxx - mnx, 1e-6f), ey = std::max(mxy - mny, 1e-6f);
-        s = std::min(W * 0.86f / ex, H * 0.86f / ey);
-        ox = (mnx + mxx) * 0.5f;
-        oy = (mny + mxy) * 0.5f;
-    } else {
-        s = minDim * 0.46f / R;
-    }
-    s *= view.zoom;
-    const float cx = W * 0.5f + view.panX * minDim, cyy = H * 0.5f + view.panY * minDim;
-    for (auto& p : pv) {
-        p.x = cx + (p.x - ox) * s;
-        p.y = cyy - (p.y - oy) * s;
+        V3 d = Sub(mesh.verts[i], cam.center);
+        pv[i] = {cam.cx + (Dot(d, cam.right) - cam.ox) * s, cam.cy - (Dot(d, cam.up) - cam.oy) * s, Dot(d, cam.eye)};
     }
 
     Target t{W, H, std::vector<float>(size_t(W) * H, -FLT_MAX), std::vector<uint32_t>(size_t(W) * H, 0)};

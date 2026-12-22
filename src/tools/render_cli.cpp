@@ -1,5 +1,8 @@
 // modelrender: renders a model file to PNG exactly as the thumbnail provider would.
 // Usage: modelrender <model> <out.png> [size] [yawDeg pitchDeg]
+//        modelrender --compare <model> [outPrefix]
+// The second draws the model with both the CPU and the GPU renderer from several angles, and fails
+// if the pictures differ noticeably. It also times both, turning the model at preview pane size.
 #include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -11,6 +14,7 @@
 #include <iterator>
 
 #include "../core/render.h"
+#include "../gpu/gpu.h"
 #include "../shell/common.h"
 
 HINSTANCE g_hInst = nullptr;
@@ -37,8 +41,73 @@ static bool SavePng(const wchar_t* path, int w, int h, const std::vector<uint32_
            SUCCEEDED(enc->Commit());
 }
 
+static int Compare(const LoadedModel& m, const wchar_t* prefix) {
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+    const Bounds b = ComputeBounds(m.mesh);
+    auto t = Clock::now();
+    auto gpu = GpuRenderer::Create(m.mesh, b, true);
+    if (!gpu) {
+        printf("no gpu renderer for this model\n");
+        return 3;
+    }
+    const double setup = ms(t);
+    std::vector<uint32_t> a, g;
+    RenderOptions opt;
+    opt.width = 640;
+    opt.height = 720;
+    int bad = 0;
+    const ViewParams views[] = {{}, {-0.9f, 0.52f, 1.6f, 0.f, 0.f, false}, {2.1f, -0.7f, 1.f, 0.1f, -0.05f, false}, {0.4f, 1.5f, 6.f, 0.f, 0.f, false}};
+    for (int v = 0; v < 4; v++) {
+        opt.supersample = v == 2 ? 1 : 2;
+        RenderMesh(m.mesh, b, views[v], opt, a);
+        if (!gpu->Render(m.mesh, views[v], opt, g)) {
+            printf("gpu renderer gave up\n");
+            return 4;
+        }
+        size_t off = 0, drawn = 0;
+        double sum = 0;
+        for (size_t i = 0; i < a.size(); i++) {
+            int worst = 0;
+            for (int s = 0; s < 32; s += 8) worst = std::max(worst, std::abs(int(a[i] >> s & 255) - int(g[i] >> s & 255)));
+            drawn += (a[i] | g[i]) != 0;
+            off += worst > 12;
+            sum += worst;
+        }
+        const double share = drawn ? 100.0 * off / drawn : 0;
+        printf("view %d: %.3f%% of drawn pixels differ, mean %.3f/255\n", v, share, drawn ? sum / drawn : 0);
+        if (share > 2) bad++;
+        if (prefix) {
+            SavePng((std::wstring(prefix) + L"_cpu" + std::to_wstring(v) + L".png").c_str(), opt.width, opt.height, a);
+            SavePng((std::wstring(prefix) + L"_gpu" + std::to_wstring(v) + L".png").c_str(), opt.width, opt.height, g);
+        }
+    }
+    opt.supersample = 2;
+    bool ok = true;
+    auto spin = [&](auto&& draw) {
+        ViewParams v{-0.9f, 0.52f, 1.4f, 0.f, 0.f, false};
+        auto s = Clock::now();
+        int n = 0;
+        for (; n < 40 && (n < 3 || ms(s) < 2000); n++, v.yaw += 0.05f) draw(v);
+        return ms(s) / n;
+    };
+    const double cpuMs = spin([&](const ViewParams& v) { RenderMesh(m.mesh, b, v, opt, a); });
+    const double gpuMs = spin([&](const ViewParams& v) { ok = gpu->Render(m.mesh, v, opt, g) && ok; });
+    if (!ok) {
+        printf("gpu renderer gave up while turning\n");
+        return 4;
+    }
+    printf("tris=%zu cpu=%.1fms gpu=%.1fms per frame, gpu setup=%.0fms\n", m.mesh.triCount(), cpuMs, gpuMs, setup);
+    return bad ? 1 : 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) {
+    const bool compare = argc > 2 && wcscmp(argv[1], L"--compare") == 0;
+    if (compare) {
+        argv++;
+        argc--;
+    }
+    if (argc < 3 && !compare) {
         fwprintf(stderr, L"usage: modelrender <model> <out.png> [size] [yawDeg pitchDeg]\n");
         return 2;
     }
@@ -63,6 +132,7 @@ int wmain(int argc, wchar_t** argv) {
     if (b.valid)
         printf("size=%.2f x %.2f x %.2f mm\n", b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);
 
+    if (compare) return m.mesh.empty() ? 1 : Compare(m, argc > 2 ? argv[2] : nullptr);
     std::vector<uint32_t> px;
     int w = size, h = size;
     if (!m.mesh.empty()) {

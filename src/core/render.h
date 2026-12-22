@@ -20,6 +20,14 @@ struct RenderOptions {
     bool outlines = true;
 };
 
+// How a view maps the model onto a w x h image: x = cx + (dot(p - center, right) - ox) * scale,
+// y (down) = cy - (dot(p - center, up) - oy) * scale. Shared by the CPU and GPU renderers.
+struct Camera {
+    V3 center, right, up, eye;
+    float scale, ox, oy, cx, cy;
+};
+Camera MakeCamera(const Mesh& mesh, const Bounds& bounds, const ViewParams& view, int w, int h);
+
 // Renders into premultiplied BGRA (0xAARRGGBB in memory order B,G,R,A), top-down, width*height pixels.
 // The background is transparent; composite it yourself.
 void RenderMesh(const Mesh& mesh, const Bounds& bounds, const ViewParams& view, const RenderOptions& opt,

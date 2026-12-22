@@ -9,11 +9,13 @@
 #include <new>
 
 #include "../core/render.h"
+#include "../gpu/gpu.h"
 #include "common.h"
 
 namespace {
 
 constexpr UINT WM_APP_LOADED = WM_APP + 1;
+constexpr UINT WM_APP_GPU = WM_APP + 2;
 const wchar_t kWndClass[] = L"ModelPreviewPane";
 
 bool AppsUseDarkTheme() {
@@ -84,8 +86,10 @@ bool EnterSandbox() {
 // Shared between the pane and its loader thread, so either can go away first.
 struct LoadJob {
     std::vector<uint8_t> bytes;
-    LoadedModel result;
+    std::shared_ptr<LoadedModel> result = std::make_shared<LoadedModel>();  // read-only once done
     std::atomic<bool> done{false};
+    std::unique_ptr<GpuRenderer> gpu;  // null: keep drawing with the CPU
+    std::atomic<bool> gpuDone{false};
 };
 
 DWORD WINAPI LoaderThread(void* arg) {
@@ -94,10 +98,19 @@ DWORD WINAPI LoaderThread(void* arg) {
         std::shared_ptr<LoadJob> job = holder->first;
         HWND hwnd = holder->second;
         delete holder;
-        job->result = LoadFromBytes(job->bytes, 120000);
+        *job->result = LoadFromBytes(job->bytes, 120000);
         job->bytes = {};
         job->done = true;
         PostMessageW(hwnd, WM_APP_LOADED, 0, 0);
+        // Starting Direct3D takes longer than reading a small model, so the pane draws with the CPU
+        // until this is ready.
+        try {
+            const Mesh& mesh = job->result->mesh;
+            if (!mesh.empty()) job->gpu = GpuRenderer::Create(mesh, ComputeBounds(mesh));
+        } catch (...) {  // out of memory: the CPU renderer needs less
+        }
+        job->gpuDone = true;
+        PostMessageW(hwnd, WM_APP_GPU, 0, 0);
     }
     // We pinned the DLL when starting the thread; unpin it on the way out.
     FreeLibraryAndExitThread(g_hInst, 0);
@@ -219,22 +232,30 @@ private:
                 if (!moved_) fitted_ = false;  // refit to the new size until the person moves the view
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return true;
-            case WM_APP_LOADED:
-                if (job_ && job_->done) {
-                    model_ = std::move(job_->result);
+            case WM_APP_GPU:
+                if (job_ && job_->gpuDone && !loading_) {
+                    gpu_ = std::move(job_->gpu);
                     job_.reset();
+                    lastFastMs_ = 0;
+                    DebugLog("gpu renderer: %s", gpu_ ? "ready" : "not used");
+                    if (gpu_) InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                return true;
+            case WM_APP_LOADED:
+                if (job_ && job_->done && loading_) {
+                    model_ = job_->result;
                     loading_ = false;
-                    bounds_ = ComputeBounds(model_.mesh);
-                    DebugLog("loaded %s tris=%zu err=%s", model_.format.c_str(), model_.mesh.triCount(),
-                             model_.error.c_str());
-                    if (model_.mesh.empty() && model_.embeddedPng.empty()) error_ = Widen(model_.error);
+                    bounds_ = ComputeBounds(model_->mesh);
+                    DebugLog("loaded %s tris=%zu err=%s", model_->format.c_str(), model_->mesh.triCount(),
+                             model_->error.c_str());
+                    if (model_->mesh.empty() && model_->embeddedPng.empty()) error_ = Widen(model_->error);
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 return true;
             case WM_LBUTTONDOWN:
             case WM_RBUTTONDOWN:
             case WM_MBUTTONDOWN:
-                if (model_.mesh.empty()) return false;
+                if (model_->mesh.empty()) return false;
                 drag_ = (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT)) ? Drag::Rotate : Drag::Pan;
                 moved_ = true;
                 last_ = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -331,20 +352,24 @@ private:
         if (loading_) {
             RECT r{0, 0, w, h};
             DrawTextW(mem, L"Loading model…", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        } else if (!model_.mesh.empty()) {
+        } else if (!model_->mesh.empty()) {
             if (!fitted_) {
                 view_.tightFit = false;
-                view_.zoom = FitZoom(model_.mesh, bounds_, view_, w, h - 2 * lineHeight(mem));
+                view_.zoom = FitZoom(model_->mesh, bounds_, view_, w, h - 2 * lineHeight(mem));
                 fitted_ = true;
             }
             const bool fast = drag_ != Drag::None;
-            const int div = (fast && lastFastMs_ > 45) ? 2 : 1;
+            const int div = (fast && !gpu_ && lastFastMs_ > 45) ? 2 : 1;
             RenderOptions opt;
             opt.width = w / div;
             opt.height = h / div;
-            opt.supersample = fast ? 1 : (model_.mesh.triCount() > 4'000'000 ? 1 : 2);
+            opt.supersample = gpu_ ? (fast && lastFastMs_ > 45 ? 1 : 2) : fast ? 1 : (model_->mesh.triCount() > 4'000'000 ? 1 : 2);
             auto t0 = std::chrono::steady_clock::now();
-            RenderMesh(model_.mesh, bounds_, view_, opt, frame_);
+            if (gpu_ && !gpu_->Render(model_->mesh, view_, opt, frame_)) {
+                DebugLog("gpu renderer gave up");
+                gpu_.reset();
+            }
+            if (!gpu_) RenderMesh(model_->mesh, bounds_, view_, opt, frame_);
             CompositeOver(frame_, bg);
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if (fast && div == 1) lastFastMs_ = ms;
@@ -357,10 +382,10 @@ private:
                 StretchDIBits(mem, 0, 0, w, h, 0, 0, opt.width, opt.height, frame_.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
             }
             drawInfo(mem, w, h);
-        } else if (!model_.embeddedPng.empty()) {
+        } else if (!model_->embeddedPng.empty()) {
             if (pngPx_.empty() || pngFor_.cx != w || pngFor_.cy != h) {
                 pngFor_ = {w, h};
-                if (!DecodePngFit(model_.embeddedPng, w, h - 2 * lineHeight(mem), pngW_, pngH_, pngPx_)) pngPx_.clear();
+                if (!DecodePngFit(model_->embeddedPng, w, h - 2 * lineHeight(mem), pngW_, pngH_, pngPx_)) pngPx_.clear();
                 CompositeOver(pngPx_, bg);
             }
             if (!pngPx_.empty()) {
@@ -394,8 +419,8 @@ private:
         V3 s{bounds_.max.x - bounds_.min.x, bounds_.max.y - bounds_.min.y, bounds_.max.z - bounds_.min.z};
         wchar_t dims[256];
         _snwprintf_s(dims, _TRUNCATE, L"%.1f × %.1f × %.1f mm   ·   %s triangles   ·   %hs", s.x, s.y, s.z,
-                   Thousands(model_.mesh.triCount()).c_str(),
-                   (model_.format + (model_.note.empty() ? "" : ", " + model_.note)).c_str());
+                   Thousands(model_->mesh.triCount()).c_str(),
+                   (model_->format + (model_->note.empty() ? "" : ", " + model_->note)).c_str());
         int lh = lineHeight(mem);
         RECT r{8, h - lh - 6, w - 8, h - 4};
         DrawTextW(mem, dims, -1, &r, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -416,7 +441,8 @@ private:
     HFONT font_ = nullptr;
     std::shared_ptr<LoadJob> job_;
     bool loading_ = true;
-    LoadedModel model_;
+    std::shared_ptr<const LoadedModel> model_ = std::make_shared<LoadedModel>();
+    std::unique_ptr<GpuRenderer> gpu_;
     Bounds bounds_;
     std::wstring error_;
     ViewParams view_{-0.9f, 0.52f, 1.f, 0.f, 0.f, false};

@@ -29,6 +29,31 @@ set(MP_READERS src/core/zip.cpp src/core/loaders.cpp src/core/threemf.cpp src/co
     src/vendor/ufbx/ufbx.c)
 add_library(core STATIC ${MP_READERS} src/core/render.cpp)
 
+# The GPU renderer. Its shaders are compiled here, by the Windows SDK's compiler, not on the user's PC.
+file(GLOB _fxc "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe")
+find_program(FXC fxc HINTS ENV WindowsSdkVerBinPath PATH_SUFFIXES x64)
+if(NOT FXC AND _fxc)
+    list(GET _fxc -1 _last)
+    set(FXC "${_last}" CACHE FILEPATH "HLSL compiler" FORCE)
+endif()
+if(NOT FXC)
+    message(FATAL_ERROR "fxc.exe not found: install the Windows SDK")
+endif()
+set(_shaders "")
+foreach(_s MeshVS MeshPS FullVS FilterPS)
+    string(REGEX MATCH "..$" _stage ${_s})
+    string(TOLOWER ${_stage} _stage)
+    set(_h "${CMAKE_BINARY_DIR}/shaders/${_s}.h")
+    add_custom_command(OUTPUT "${_h}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/shaders"
+        COMMAND "${FXC}" /nologo /O3 /WX /T ${_stage}_5_0 /E ${_s} /Fh "${_h}" "${CMAKE_SOURCE_DIR}/src/gpu/shaders.hlsl"
+        DEPENDS src/gpu/shaders.hlsl VERBATIM)
+    list(APPEND _shaders "${_h}")
+endforeach()
+add_library(gpu STATIC src/gpu/gpu.cpp ${_shaders})
+target_include_directories(gpu PRIVATE "${CMAKE_BINARY_DIR}/shaders")
+target_link_libraries(gpu PUBLIC core)
+
 add_library(ModelPreview SHARED
     src/shell/dll.cpp
     src/shell/preview.cpp
@@ -37,7 +62,7 @@ add_library(ModelPreview SHARED
     src/shell/exports.def
     src/shell/version.rc)
 target_compile_definitions(ModelPreview PRIVATE ${MP_VERSION_DEFS})
-target_link_libraries(ModelPreview PRIVATE core shlwapi windowscodecs ole32 uuid shell32 gdi32 user32)
+target_link_libraries(ModelPreview PRIVATE gpu core shlwapi windowscodecs ole32 uuid shell32 gdi32 user32)
 
 # The viewer: hosts the preview handler in its own window, so it can be the app files open with.
 add_executable(ModelPreviewApp WIN32 src/app/viewer.cpp src/app/viewer.rc)
@@ -46,7 +71,7 @@ target_compile_definitions(ModelPreviewApp PRIVATE ${MP_VERSION_DEFS} MP_VIEWER)
 target_link_libraries(ModelPreviewApp PRIVATE shlwapi ole32 uuid shell32 gdi32 user32 dwmapi version)
 
 add_executable(modelrender src/tools/render_cli.cpp src/shell/model_source.cpp)
-target_link_libraries(modelrender PRIVATE core shlwapi windowscodecs ole32 uuid shell32)
+target_link_libraries(modelrender PRIVATE gpu core shlwapi windowscodecs ole32 uuid shell32)
 
 add_executable(previewhost src/tools/preview_host.cpp)
 target_link_libraries(previewhost PRIVATE shlwapi windowscodecs ole32 uuid shell32 gdi32 user32)
@@ -82,6 +107,11 @@ foreach(_line IN LISTS _cases ITEMS "{\"mesh_cache_lies\"")
     string(REGEX REPLACE "^ *{\"([a-z0-9_]+)\".*" "\\1" _case "${_line}")
     add_test(NAME ${_case} COMMAND hostile ${_case})
     set_tests_properties(${_case} PROPERTIES TIMEOUT 25)
+endforeach()
+# The GPU renderer must draw what the CPU renderer draws.
+foreach(_m gear.stl vase.3mf)
+    add_test(NAME gpu_${_m} COMMAND modelrender --compare ${CMAKE_SOURCE_DIR}/docs/demo/${_m})
+    set_tests_properties(gpu_${_m} PROPERTIES TIMEOUT 60)
 endforeach()
 if(MP_FUZZ)
     # Coverage feedback has to be compiled into the readers themselves.

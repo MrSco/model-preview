@@ -98,7 +98,7 @@ Model Preview never turns this check off by itself, because Windows applies it t
 Image textures, smooth shading and animation aren't drawn: models show in flat colours with visible facets,
 and animated models in their starting pose.
 
-Rendering is a multithreaded CPU rasterizer, so it does not depend on the GPU or driver. A 3.4-million-triangle, 162 MB STL loads in about 70 ms and renders in about 220 ms.
+The preview pane draws with Direct3D 11 and falls back to a multithreaded CPU rasterizer, which also draws the first picture and all thumbnails. The two give the same picture (`modelrender --compare <model>` checks and times them). On the CPU, a 3.4-million-triangle, 162 MB STL loads in about 70 ms and renders in about 220 ms.
 
 ## Release a new version
 

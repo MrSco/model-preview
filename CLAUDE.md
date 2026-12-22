@@ -28,7 +28,7 @@ AddressSanitizer and fuzzing: see README, Tests.
 
 ## Plan
 
-1. GPU drawing (Direct3D 11), falling back to the CPU renderer
+1. ~~GPU drawing~~: done, `src/gpu`. It must keep matching `src/core/render.cpp` (`modelrender --compare`)
 2. Textures for GLB and FBX
 3. Switching between Bambu/Orca plates
 4. Animation
