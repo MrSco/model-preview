@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -14,6 +15,7 @@
 #include "../vendor/cgltf/cgltf.h"
 
 #include "mesh.h"
+#include "picture_list.h"
 
 namespace {
 
@@ -55,8 +57,17 @@ bool AccessorInBounds(const cgltf_accessor& a) {
     return a.stride >= elem && a.count - 1 <= (v.size - a.offset - elem) / a.stride;
 }
 
+Wrap WrapOf(cgltf_wrap_mode w) {
+    return w == cgltf_wrap_mode_clamp_to_edge ? Wrap::Clamp : w == cgltf_wrap_mode_mirrored_repeat ? Wrap::Mirror : Wrap::Repeat;
+}
+
 struct GltfReader {
     Mesh& out;
+    PictureList pictures{out};
+    std::unordered_map<const cgltf_image*, int> images;
+    std::unordered_map<const cgltf_material*, uint32_t> materials;  // 1 + index into out.materials, 0 = no picture
+    std::vector<std::vector<uint8_t>> unpacked;                     // pictures written into the JSON as text
+    size_t unpackedBytes = 0;
     bool anyColor = false;
     bool badData = false;
     uint64_t work = 0;
@@ -65,6 +76,63 @@ struct GltfReader {
     void spend(uint64_t n) {
         work += n;
         if (work > 600'000'000) throw std::runtime_error("it repeats its parts too many times.");
+    }
+
+    int image(const cgltf_image* im) {
+        auto [it, fresh] = images.try_emplace(im, -1);
+        if (!fresh) return it->second;
+        if (const cgltf_buffer_view* v = im->buffer_view) {
+            if (v->data || !v->buffer || !v->buffer->data || v->offset > v->buffer->size || v->size > v->buffer->size - v->offset)
+                return -1;
+            it->second = pictures.add(static_cast<const uint8_t*>(v->buffer->data) + v->offset, v->size);
+        } else if (im->uri && std::strncmp(im->uri, "data:", 5) == 0) {  // any other address is never opened
+            const char* comma = std::strchr(im->uri, ',');
+            if (!comma || comma - im->uri < 7 || std::strncmp(comma - 7, ";base64", 7) != 0) return -1;
+            std::string_view text(comma + 1);
+            while (!text.empty() && text.back() == '=') text.remove_suffix(1);
+            const size_t size = text.size() / 4 * 3 + text.size() % 4 * 3 / 4;
+            if (!size || size > (size_t(512) << 20) - unpackedBytes) return -1;
+            const cgltf_options opt{};
+            void* raw = nullptr;
+            if (cgltf_load_buffer_base64(&opt, size, text.data(), &raw) != cgltf_result_success) return -1;
+            struct Free {
+                void* p;
+                ~Free() { std::free(p); }
+            } guard{raw};
+            unpackedBytes += size;
+            const uint8_t* b = static_cast<const uint8_t*>(raw);
+            unpacked.emplace_back(b, b + size);
+            it->second = pictures.add(unpacked.back().data(), size);
+        }
+        return it->second;
+    }
+
+    static const cgltf_texture_view* PictureOf(const cgltf_material* mat) {
+        if (!mat) return nullptr;
+        if (mat->has_pbr_metallic_roughness && mat->pbr_metallic_roughness.base_color_texture.texture)
+            return &mat->pbr_metallic_roughness.base_color_texture;
+        if (mat->has_pbr_specular_glossiness && mat->pbr_specular_glossiness.diffuse_texture.texture)
+            return &mat->pbr_specular_glossiness.diffuse_texture;
+        return nullptr;
+    }
+
+    uint32_t material(const cgltf_material* mat, const cgltf_texture_view& view) {
+        auto [it, fresh] = materials.try_emplace(mat, 0);
+        if (!fresh) return it->second;
+        const int im = view.texture->image ? image(view.texture->image) : -1;
+        if (im < 0) return 0;
+        Material m;
+        m.image = uint32_t(im);
+        if (const cgltf_sampler* s = view.texture->sampler) {
+            m.wrapU = WrapOf(s->wrap_s);
+            m.wrapV = WrapOf(s->wrap_t);
+        }
+        // Nothing is drawn half see-through: a blended material only loses its nearly invisible parts.
+        if (mat->alpha_mode == cgltf_alpha_mode_mask) m.cutoff = mat->alpha_cutoff;
+        else if (mat->alpha_mode == cgltf_alpha_mode_blend) m.cutoff = 0.2f;
+        if (!(m.cutoff >= 0 && m.cutoff <= 1)) m.cutoff = 0.5f;
+        out.materials.push_back(m);
+        return it->second = uint32_t(out.materials.size());
     }
 
     void primitive(const cgltf_primitive& p, const float* world) {
@@ -94,7 +162,24 @@ struct GltfReader {
         if (p.material && p.material->has_pbr_metallic_roughness) {
             std::memcpy(base, p.material->pbr_metallic_roughness.base_color_factor, sizeof(base));
             hasBase = true;
+        } else if (p.material && p.material->has_pbr_specular_glossiness) {
+            std::memcpy(base, p.material->pbr_specular_glossiness.diffuse_factor, sizeof(base));
+            hasBase = true;
         }
+
+        // The picture, and which set of coordinates places it.
+        uint32_t mat = 0;
+        const cgltf_accessor* tex = nullptr;
+        const cgltf_texture_view* view = PictureOf(p.material);
+        if (view) {
+            const int set = view->has_transform && view->transform.has_texcoord ? view->transform.texcoord : view->texcoord;
+            for (cgltf_size a = 0; a < p.attributes_count; a++)
+                if (p.attributes[a].type == cgltf_attribute_type_texcoord && p.attributes[a].index == set) tex = p.attributes[a].data;
+            if (tex && tex->type == cgltf_type_vec2 && AccessorInBounds(*tex)) mat = material(p.material, *view);
+        }
+        const cgltf_texture_transform tr = mat && view->has_transform ? view->transform : cgltf_texture_transform{{0, 0}, 0, {1, 1}, 0, 0};
+        const double cosR = std::cos(tr.rotation), sinR = std::sin(tr.rotation);
+        if (mat) out.uv.resize(out.verts.size());
 
         const uint32_t first = uint32_t(out.verts.size());
         std::vector<uint32_t> vcol;
@@ -107,6 +192,12 @@ struct GltfReader {
             float z = world[2] * q[0] + world[6] * q[1] + world[10] * q[2] + world[14];
             // glTF is metres with Y up; we use millimetres with Z up.
             out.verts.push_back({x * 1000.f, -z * 1000.f, y * 1000.f});
+            if (mat) {
+                float t[2] = {0, 0};
+                if (v < tex->count) cgltf_accessor_read_float(tex, v, t, 2);
+                const double su = double(t[0]) * tr.scale[0], sv = double(t[1]) * tr.scale[1];
+                out.uv.push_back(PictureList::Clean(tr.offset[0] + cosR * su + sinR * sv, tr.offset[1] - sinR * su + cosR * sv));
+            }
             if (col) {
                 float c[4] = {1, 1, 1, 1};
                 cgltf_accessor_read_float(col, v < col->count ? v : 0, c, col->type == cgltf_type_vec4 ? 4 : 3);
@@ -117,6 +208,7 @@ struct GltfReader {
         const uint32_t flat = (hasBase || col) ? Argb(LinearToSrgb(base[0]), LinearToSrgb(base[1]), LinearToSrgb(base[2])) : 0;
         if (flat || col) anyColor = true;
 
+        if (mat) out.triMat.resize(out.triCount());
         const cgltf_size n = p.indices ? p.indices->count : pos->count;
         auto index = [&](cgltf_size k) -> uint32_t {
             return uint32_t(p.indices ? cgltf_accessor_read_index(p.indices, k) : k);
@@ -125,6 +217,7 @@ struct GltfReader {
             if (a >= pos->count || b >= pos->count || c >= pos->count) return;
             if (out.idx.size() >= kMaxIndices) throw std::bad_alloc();
             out.idx.insert(out.idx.end(), {first + a, first + b, first + c});
+            if (mat) out.triMat.push_back(mat);
             if (col) {
                 // Average the three corner colours: the renderer colours whole triangles.
                 uint32_t ca = vcol[a], cb = vcol[b], cc = vcol[c];
@@ -207,6 +300,12 @@ bool LoadGltf(const uint8_t* data, size_t size, LoadedModel& r) {
             for (cgltf_size p = 0; p < gl->meshes[m].primitives_count; p++) rd.primitive(gl->meshes[m].primitives[p], id);
     }
     FinishColors(r.mesh, rd.anyColor);
+    if (r.mesh.images.empty()) {
+        r.mesh.dropTextures();
+    } else {
+        r.mesh.uv.resize(r.mesh.verts.size());
+        r.mesh.triMat.resize(r.mesh.triCount());
+    }
     if (r.mesh.empty() && rd.badData) r.error = "This glTF file is damaged, or stores its shapes in a way Model Preview can't read.";
     return !r.mesh.empty();
 }

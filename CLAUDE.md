@@ -11,6 +11,7 @@
 - `main` is the released fork; `upstream/main` is the original.
 - Test in RustyFiles as well as File Explorer. RustyFiles starts previewers with a plain `CoCreateInstance`, remembers for
   each file type whether there is a previewer until it is restarted, and shows a still thumbnail when there is none.
+  Closing its window leaves it running in the background: use Exit in its "..." menu.
 
 ## Build, test, install
 
@@ -29,7 +30,8 @@ AddressSanitizer and fuzzing: see README, Tests.
 ## Plan
 
 1. ~~GPU drawing~~: done, `src/gpu`. It must keep matching `src/core/render.cpp` (`modelrender --compare`)
-2. Textures for GLB and FBX
+2. ~~Textures for GLB and FBX~~: done, `src/core/textures.cpp`. Sampling is written twice, in `render.cpp` and
+   `shaders.hlsl`: keep them in step
 3. Switching between Bambu/Orca plates
 4. Animation
 5. Code signing, and perhaps a name of its own

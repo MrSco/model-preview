@@ -7,6 +7,7 @@
 #include <cstdarg>
 #include <cstdio>
 
+#include "../core/textures.h"
 #include "common.h"
 
 using Microsoft::WRL::ComPtr;
@@ -263,7 +264,9 @@ LoadedModel LoadFromBytes(const std::vector<uint8_t>& bytes, DWORD stepTimeoutMs
         }
         return r;
     }
-    return LoadModel(bytes.data(), bytes.size());
+    LoadedModel r = LoadModel(bytes.data(), bytes.size());
+    DecodeTextures(r.mesh);
+    return r;
 }
 
 // ---------------------------------------------------------------- PNG via WIC

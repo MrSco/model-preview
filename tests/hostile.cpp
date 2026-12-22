@@ -18,6 +18,7 @@
 
 #include "../src/core/mesh.h"
 #include "../src/core/render.h"
+#include "../src/core/textures.h"
 
 using Bytes = std::vector<uint8_t>;
 
@@ -118,6 +119,121 @@ Bytes Triangle(const GlbSpec& s) {
                s.idxCount + "}]}", bin);
 }
 
+// ---- Pictures
+
+uint32_t Crc(const uint8_t* p, size_t n) {
+    uint32_t c = ~0u;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+    }
+    return ~c;
+}
+
+void Big(Bytes& b, uint32_t v) { for (int s = 24; s >= 0; s -= 8) b.push_back(uint8_t(v >> s)); }
+
+void Chunk(Bytes& png, const char* type, const Bytes& data) {
+    Bytes c;
+    Put(c, type, 4);
+    Put(c, data.data(), data.size());
+    Big(png, uint32_t(data.size()));
+    Put(png, c.data(), c.size());
+    Big(png, Crc(c.data(), c.size()));
+}
+
+// A picture of one colour, 0xAARRGGBB, that may claim another size than it has.
+Bytes Png(uint32_t w, uint32_t h, uint32_t color, uint32_t claimW = 0, uint32_t claimH = 0) {
+    Bytes raw, z = {0x78, 0x01}, head, png = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+    for (uint32_t y = 0; y < h; y++) {
+        raw.push_back(0);
+        for (uint32_t x = 0; x < w; x++)
+            for (int s : {16, 8, 0, 24}) raw.push_back(uint8_t(color >> s));
+    }
+    z.push_back(1);  // one stored block
+    Put(z, uint16_t(raw.size()));
+    Put(z, uint16_t(~raw.size()));
+    Put(z, raw.data(), raw.size());
+    uint32_t a = 1, b = 0;
+    for (uint8_t v : raw) b = (b + (a = (a + v) % 65521)) % 65521;
+    Big(z, b << 16 | a);
+    Big(head, claimW ? claimW : w);
+    Big(head, claimH ? claimH : h);
+    for (uint8_t v : {8, 6, 0, 0, 0}) head.push_back(v);
+    Chunk(png, "IHDR", head);
+    Chunk(png, "IDAT", z);
+    Chunk(png, "IEND", {});
+    return png;
+}
+
+// A progressive JPEG of the largest size allowed that makes the decoder go over it again and again.
+Bytes JpegScans(int scans) {
+    Bytes j = {0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0};
+    j.insert(j.end(), 64, 1);
+    for (int v : {0xFF, 0xC2, 0, 11, 8, 0x20, 0, 0x20, 0, 1, 1, 0x11, 0}) j.push_back(uint8_t(v));
+    for (int v : {0xFF, 0xC4, 0, 20, 0, 1}) j.push_back(uint8_t(v));
+    j.insert(j.end(), 16, 0);
+    for (int i = 0; i < scans; i++)
+        for (int v : {0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, i ? 0x10 : 0x01, 0}) j.push_back(uint8_t(v));
+    j.push_back(0xFF);
+    j.push_back(0xD9);
+    return j;
+}
+
+std::string Base64(const Bytes& b) {
+    const char* abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    for (size_t i = 0; i < b.size(); i += 3) {
+        uint32_t v = 0;
+        for (size_t k = 0; k < 3; k++) v = v << 8 | (i + k < b.size() ? b[i + k] : 0);
+        for (size_t k = 0; k < 4; k++) o += i + k > b.size() ? '=' : abc[v >> (18 - 6 * k) & 63];
+    }
+    return o;
+}
+
+struct PicSpec {
+    Bytes picture = Png(4, 4, 0xFFFF0000);
+    float uv[6] = {0, 0, 1, 0, 0, 1};
+    std::string uvCount = "3", viewLength, image = "\"bufferView\":3,\"mimeType\":\"image/png\"", material, view;
+    int copies = 1;  // images, all of the same bytes unless `image` is changed
+};
+Bytes Pictured(const PicSpec& s) {
+    Bytes bin;
+    for (float f : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, .5f}) Put(bin, f);
+    for (uint16_t i : {0, 1, 2, 0}) Put(bin, i);
+    for (float f : s.uv) Put(bin, f);
+    Put(bin, s.picture.data(), s.picture.size());
+    std::string images, textures, materials, prims;
+    for (int i = 0; i < s.copies; i++) {
+        const std::string n = std::to_string(i), c = i ? "," : "";
+        images += c + "{" + s.image + "}";
+        textures += c + "{\"source\":" + n + "}";
+        materials += c + "{" + s.material + "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":" + n + s.view + "}}}";
+        prims += c + "{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":2},\"indices\":1,\"material\":" + n + "}";
+    }
+    return Glb("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[" +
+               prims + "]}],\"images\":[" + images + "],\"textures\":[" + textures + "],\"materials\":[" + materials +
+               "],\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},"
+               "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":8},{\"buffer\":0,\"byteOffset\":44,\"byteLength\":24},"
+               "{\"buffer\":0,\"byteOffset\":68,\"byteLength\":" + (s.viewLength.empty() ? std::to_string(s.picture.size()) : s.viewLength) +
+               "}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\":3},"
+               "{\"bufferView\":1,\"componentType\":5123,\"type\":\"SCALAR\",\"count\":3},"
+               "{\"bufferView\":2,\"componentType\":5126,\"type\":\"VEC2\",\"count\":" + s.uvCount + "}]}", bin);
+}
+
+Bytes FbxPicture(const Bytes& png) {
+    return Text("; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n FBXVersion: 7400\n}\nObjects:  {\n"
+        " Geometry: 1, \"Geometry::g\", \"Mesh\" {\n  Vertices: *9 {\n   a: 0,0,0,1,0,0,0,1,0.5\n  }\n  PolygonVertexIndex: *3 {\n   a: 0,1,-3\n  }\n"
+        "  LayerElementUV: 0 {\n   Name: \"uv\"\n   MappingInformationType: \"ByPolygonVertex\"\n   ReferenceInformationType: \"Direct\"\n"
+        "   UV: *6 {\n    a: 0,0,1,0,0,1\n   }\n  }\n  LayerElementMaterial: 0 {\n   MappingInformationType: \"AllSame\"\n"
+        "   ReferenceInformationType: \"IndexToDirect\"\n   Materials: *1 {\n    a: 0\n   }\n  }\n"
+        "  Layer: 0 {\n   LayerElement:  {\n    Type: \"LayerElementUV\"\n    TypedIndex: 0\n   }\n   LayerElement:  {\n    Type: \"LayerElementMaterial\"\n    TypedIndex: 0\n   }\n  }\n }\n"
+        " Model: 2, \"Model::m\", \"Mesh\" {\n }\n Material: 3, \"Material::k\", \"\" {\n  ShadingModel: \"phong\"\n }\n"
+        " Texture: 4, \"Texture::t\", \"\" {\n  Type: \"TextureVideoClip\"\n  FileName: \"\\\\server\\share\\t.png\"\n }\n"
+        " Video: 5, \"Video::v\", \"Clip\" {\n  Type: \"Clip\"\n  FileName: \"\\\\server\\share\\t.png\"\n" +
+        (png.empty() ? std::string() : "  Content: , \"" + Base64(png) + "\"\n") + " }\n}\n"
+        "Connections:  {\n C: \"OO\",2,0\n C: \"OO\",1,2\n C: \"OO\",3,2\n C: \"OP\",4,3, \"DiffuseColor\"\n C: \"OO\",5,4\n}\n");
+}
+
 // ---- STL
 
 Bytes Stl(uint32_t tris, size_t extra, float bad = 0) {
@@ -149,6 +265,7 @@ struct Case {
     std::function<Bytes()> make;
     size_t tris;            // triangles expected; 0 = must be refused, kAny = either
     const char* format = nullptr;
+    int pictures = 0;       // pictures expected to be read
 };
 
 const std::vector<Case>& Cases() {
@@ -173,6 +290,33 @@ const std::vector<Case>& Cases() {
         {"glb_count_without_data", [] { GlbSpec s; s.posView = ""; s.posCount = "4000000000"; return Triangle(s); }, 0},
         {"glb_scalar_positions", [] { GlbSpec s; s.posType = "SCALAR"; return Triangle(s); }, 0},
         {"glb_node_cycle", [] { GlbSpec s; s.nodes = "{\"mesh\":0,\"children\":[1]},{\"mesh\":0,\"children\":[0]}"; return Triangle(s); }, 0},
+        // Pictures: when one can't be read, the shape still shows, in a flat colour.
+        {"ok_glb_picture", [] { return Pictured({}); }, 1, "GLB", 1},
+        {"ok_glb_picture_as_text", [] { PicSpec s; s.image = "\"uri\":\"data:image/png;base64," + Base64(s.picture) + "\""; return Pictured(s); }, 1, "GLB", 1},
+        {"ok_glb_picture_shared", [] { PicSpec s; s.copies = 40; return Pictured(s); }, 40, "GLB", 1},
+        {"ok_fbx_picture", [] { return FbxPicture(Png(4, 4, 0xFFFF0000)); }, 1, "FBX", 1},
+        {"fbx_picture_elsewhere", [] { return FbxPicture({}); }, 1, "FBX"},
+        {"fbx_picture_is_junk", [] { return FbxPicture(Text("this is not a picture at all")); }, 1, "FBX"},
+        {"glb_picture_past_end", [] { PicSpec s; s.viewLength = "900000000"; return Pictured(s); }, 1},
+        {"glb_picture_length_wraps", [] { PicSpec s; s.viewLength = "18446744073709551615"; return Pictured(s); }, kAny},
+        {"glb_picture_on_a_server", [] { PicSpec s; s.image = "\"uri\":\"//server/share/t.png\""; return Pictured(s); }, 1},
+        {"glb_picture_bad_text", [] { PicSpec s; s.image = "\"uri\":\"data:image/png;base64,iVBORw0KGgo!!!!!!!!!!!!!!!!!!\""; return Pictured(s); }, 1},
+        {"glb_picture_claims_4_gigapixels", [] { PicSpec s; s.picture = Png(4, 4, 0xFFFF0000, 65000, 65000); return Pictured(s); }, 1},
+        {"glb_picture_claims_no_size", [] { PicSpec s; s.picture = Png(4, 4, 0xFFFF0000, 0x80000000, 0x80000000); return Pictured(s); }, 1},
+        {"glb_picture_is_junk", [] { PicSpec s; s.picture = Text("this is not a picture at all"); return Pictured(s); }, 1},
+        {"glb_picture_cut_short", [] { PicSpec s; s.picture.resize(30); return Pictured(s); }, 1},
+        {"glb_picture_endless_jpeg", [] { PicSpec s; s.picture = JpegScans(5000); return Pictured(s); }, 1},
+        {"glb_picture_bad_coordinates", [inf, nan] {
+             PicSpec s;
+             const float bad[6] = {inf, nan, -inf, 3e38f, -3e38f, 1e9f};
+             std::copy(bad, bad + 6, s.uv);
+             return Pictured(s); }, 1, "GLB", 1},
+        {"glb_picture_too_few_coordinates", [] { PicSpec s; s.uvCount = "1"; return Pictured(s); }, 1, "GLB", 1},
+        {"glb_picture_coordinates_past_end", [] { PicSpec s; s.uvCount = "4000000"; return Pictured(s); }, 1},
+        {"glb_picture_bad_placement", [] {
+             PicSpec s;
+             s.view = ",\"extensions\":{\"KHR_texture_transform\":{\"offset\":[1e38,-1e38],\"rotation\":1e30,\"scale\":[1e38,1e38]}}";
+             return Pictured(s); }, 1, "GLB", 1},
         // ZIP: 64-bit offsets that wrap, sizes that lie, decompression bombs.
         {"zip_local_offset_wraps", [] { return Zip({{"3D/3dmodel.model", Text("<model/>")}}, true); }, 0},
         {"zip64_record_wraps", [] {
@@ -294,17 +438,33 @@ int main(int argc, char** argv) {
         printf("%s: format=%s tris=%zu error=%s\n", c.name, m.format.c_str(), m.mesh.triCount(), m.error.c_str());
         if (c.tris != kAny && m.mesh.triCount() != c.tris) rc = Fail("wrong number of triangles");
         if (c.tris == 0 && m.error.empty()) rc = Fail("refused without a message");
+        DecodeTextures(m.mesh);
+        int pictures = 0;
+        for (const Image& im : m.mesh.images) {
+            pictures += im.levels != 0;
+            if (im.levels && im.px.size() < size_t(im.w) * im.h) rc = Fail("picture smaller than it says");
+        }
+        if (c.tris != kAny && pictures != c.pictures) rc = Fail("wrong number of pictures");
         if (c.format && m.format != c.format) rc = Fail("taken for the wrong kind of file");
         if (!m.mesh.empty()) {
             if (!m.mesh.triColor.empty() && m.mesh.triColor.size() != m.mesh.triCount()) return Fail("colours don't match triangles");
+            const bool pics = !m.mesh.images.empty();
+            if (m.mesh.uv.size() != (pics ? m.mesh.verts.size() : 0) || m.mesh.triMat.size() != (pics ? m.mesh.triCount() : 0))
+                return Fail("pictures don't match triangles");
+            for (uint32_t t : m.mesh.triMat)
+                if (t > m.mesh.materials.size()) return Fail("material out of range");
             for (uint32_t i : m.mesh.idx)
                 if (i >= m.mesh.verts.size()) return Fail("index out of range");
             RenderOptions o;
             o.width = o.height = 200;
             std::vector<uint32_t> px;
             RenderMesh(m.mesh, ComputeBounds(m.mesh), ViewParams{}, o, px);
-            size_t drawn = 0;
-            for (uint32_t p : px) drawn += p != 0;
+            size_t drawn = 0, red = 0;
+            for (uint32_t p : px) {
+                drawn += p != 0;
+                red += (p >> 16 & 255) > 2 * (p & 255);
+            }
+            if (pictures && red < drawn / 2) rc = Fail("the red picture isn't showing");
             if (!drawn) rc = Fail("nothing drawn");
         }
     }

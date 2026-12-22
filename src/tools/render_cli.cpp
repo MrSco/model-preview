@@ -126,8 +126,11 @@ int wmain(int argc, wchar_t** argv) {
     LoadedModel m = LoadFromBytes(bytes, 120000);
     auto t1 = std::chrono::steady_clock::now();
     Bounds b = ComputeBounds(m.mesh);
-    printf("format=%s tris=%zu verts=%zu colors=%s load=%.0fms\n", m.format.c_str(), m.mesh.triCount(),
-           m.mesh.verts.size(), m.mesh.triColor.empty() ? "no" : "yes",
+    std::string pictures;
+    for (const Image& im : m.mesh.images)
+        pictures += (pictures.empty() ? "" : ",") + (im.levels ? std::to_string(im.w) + "x" + std::to_string(im.h) : "unreadable");
+    printf("format=%s tris=%zu verts=%zu colors=%s pictures=%s load=%.0fms\n", m.format.c_str(), m.mesh.triCount(),
+           m.mesh.verts.size(), m.mesh.triColor.empty() ? "no" : "yes", pictures.empty() ? "no" : pictures.c_str(),
            std::chrono::duration<double, std::milli>(t1 - t0).count());
     if (b.valid)
         printf("size=%.2f x %.2f x %.2f mm\n", b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);

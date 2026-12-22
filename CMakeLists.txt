@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 # The one place the version is set: the installer reads it back from ModelPreview.dll.
-project(ModelPreview VERSION 1.4.0 LANGUAGES C CXX RC)
+project(ModelPreview VERSION 1.5.0 LANGUAGES C CXX RC)
 set(MP_VERSION_DEFS MP_VER_MAJOR=${PROJECT_VERSION_MAJOR} MP_VER_MINOR=${PROJECT_VERSION_MINOR}
     MP_VER_PATCH=${PROJECT_VERSION_PATCH} MP_VERSION_STR=${PROJECT_VERSION})
 
@@ -27,7 +27,8 @@ endif()
 # single-file libraries kept in src/vendor.
 set(MP_READERS src/core/zip.cpp src/core/loaders.cpp src/core/threemf.cpp src/core/formats.cpp src/core/fbx.cpp
     src/vendor/ufbx/ufbx.c)
-add_library(core STATIC ${MP_READERS} src/core/render.cpp)
+add_library(core STATIC ${MP_READERS} src/core/render.cpp src/core/textures.cpp)
+target_link_libraries(core PUBLIC windowscodecs shlwapi ole32)
 
 # The GPU renderer. Its shaders are compiled here, by the Windows SDK's compiler, not on the user's PC.
 file(GLOB _fxc "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe")
@@ -109,12 +110,14 @@ foreach(_line IN LISTS _cases ITEMS "{\"mesh_cache_lies\"")
     set_tests_properties(${_case} PROPERTIES TIMEOUT 25)
 endforeach()
 # The GPU renderer must draw what the CPU renderer draws.
-foreach(_m gear.stl vase.3mf)
-    add_test(NAME gpu_${_m} COMMAND modelrender --compare ${CMAKE_SOURCE_DIR}/docs/demo/${_m})
+foreach(_p docs/demo/gear.stl docs/demo/vase.3mf tests/models/picture_cube.glb)
+    get_filename_component(_m ${_p} NAME)
+    add_test(NAME gpu_${_m} COMMAND modelrender --compare ${CMAKE_SOURCE_DIR}/${_p})
     set_tests_properties(gpu_${_m} PROPERTIES TIMEOUT 60)
 endforeach()
 if(MP_FUZZ)
     # Coverage feedback has to be compiled into the readers themselves.
-    add_executable(fuzz_load tests/fuzz.cpp ${MP_READERS} src/core/render.cpp)
+    add_executable(fuzz_load tests/fuzz.cpp ${MP_READERS} src/core/render.cpp src/core/textures.cpp)
+    target_link_libraries(fuzz_load PRIVATE windowscodecs shlwapi ole32)
     target_compile_options(fuzz_load PRIVATE /fsanitize=fuzzer)
 endif()

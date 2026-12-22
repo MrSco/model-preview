@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <optional>
 #include <thread>
 
 namespace {
@@ -24,16 +25,18 @@ const V3 kKey = Norm({-0.45f, 0.65f, 0.62f});
 const V3 kFill = Norm({0.70f, -0.15f, 0.45f});
 const V3 kHalf = Norm({kKey.x, kKey.y, kKey.z + 1.f});
 
-uint32_t Shade(uint32_t base, V3 n) {
+// How a flat triangle takes the light: its colour times `light`, plus `spec`.
+struct Lit {
+    float light, spec;
+    uint32_t apply(float r, float g, float b) const {
+        auto ch = [&](float c) { return uint32_t(std::clamp(c * light + spec, 0.f, 255.f)); };
+        return 0xFF000000u | (ch(r) << 16) | (ch(g) << 8) | ch(b);
+    }
+};
+
+Lit Light(V3 n) {
     bool back = n.z < 0;
     if (back) n = {-n.x, -n.y, -n.z};
-    float r = float((base >> 16) & 255), g = float((base >> 8) & 255), b = float(base & 255);
-    float lum = 0.3f * r + 0.59f * g + 0.11f * b;
-    if (lum < 70.f) {  // keep black filament readable
-        r = r * 0.6f + 62.f;
-        g = g * 0.6f + 62.f;
-        b = b * 0.6f + 62.f;
-    }
     float d1 = std::max(0.f, Dot(n, kKey));
     float d2 = std::max(0.f, Dot(n, kFill));
     float sky = 0.5f + 0.5f * n.y;
@@ -41,9 +44,78 @@ uint32_t Shade(uint32_t base, V3 n) {
     float sh = std::max(0.f, Dot(n, kHalf));
     float spec = 0.20f * std::pow(sh, 40.f) * 255.f;
     if (back) I *= 0.6f;  // looking at the inside of an open mesh
-    auto ch = [&](float c) { return uint32_t(std::clamp(c * I + spec, 0.f, 255.f)); };
-    return 0xFF000000u | (ch(r) << 16) | (ch(g) << 8) | ch(b);
+    return {I, spec};
 }
+
+uint32_t Shade(uint32_t base, const Lit& lit) {
+    float r = float((base >> 16) & 255), g = float((base >> 8) & 255), b = float(base & 255);
+    float lum = 0.3f * r + 0.59f * g + 0.11f * b;
+    if (lum < 70.f) {  // keep black filament readable
+        r = r * 0.6f + 62.f;
+        g = g * 0.6f + 62.f;
+        b = b * 0.6f + 62.f;
+    }
+    return lit.apply(r, g, b);
+}
+
+// ---- Pictures. src/gpu/shaders.hlsl does the same sums; keep them in step.
+
+int WrapAt(int i, int n, Wrap w) {
+    if (i < 0) return w == Wrap::Repeat ? n - 1 : 0;
+    if (i >= n) return w == Wrap::Repeat ? 0 : n - 1;
+    return i;
+}
+
+float WrapCoord(float t, Wrap w) {
+    if (w == Wrap::Clamp) return std::clamp(t, 0.f, 1.f);
+    if (w == Wrap::Repeat) return t - std::floor(t);
+    t = t * 0.5f - std::floor(t * 0.5f);
+    return t > 0.5f ? 2 - 2 * t : 2 * t;
+}
+
+// One triangle's picture, at the half-size copy whose pixels are nearest in size to the screen's. The
+// view has no perspective, so one copy suits the whole triangle.
+struct Sampler {
+    const uint32_t* px = nullptr;
+    int w = 0, h = 0;
+    Wrap wu = Wrap::Repeat, wv = Wrap::Repeat;
+    float cutoff = 0, tint[3] = {1, 1, 1};
+
+    Sampler(const Image& im, const Material& m, uint32_t color, V2 a, V2 b, V2 c, float screenArea2) {
+        const float texels = std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * float(im.w) * float(im.h);
+        const float lod = 0.5f * std::log2(std::max(texels, 1e-12f) / std::max(screenArea2, 1e-12f)) + 0.5f;
+        const int level = int(std::clamp(lod, 0.f, float(im.levels - 1)));
+        px = im.px.data();
+        w = int(im.w);
+        h = int(im.h);
+        for (int l = 0; l < level; l++) {
+            px += size_t(w) * h;
+            w = std::max(1, w / 2);
+            h = std::max(1, h / 2);
+        }
+        wu = m.wrapU;
+        wv = m.wrapV;
+        cutoff = m.cutoff * 255;
+        if (m.tinted && color)
+            for (int s = 0; s < 3; s++) tint[s] = float(color >> (16 - 8 * s) & 255) / 255;
+    }
+
+    // False = nothing here: the picture is see-through at this point.
+    bool at(float u, float v, float (&rgb)[3]) const {
+        const float x = WrapCoord(u, wu) * w - 0.5f, y = WrapCoord(v, wv) * h - 0.5f;
+        const float fx = std::floor(x), fy = std::floor(y), tx = x - fx, ty = y - fy;
+        const int x0 = WrapAt(int(fx), w, wu), x1 = WrapAt(int(fx) + 1, w, wu);
+        const int y0 = WrapAt(int(fy), h, wv), y1 = WrapAt(int(fy) + 1, h, wv);
+        const uint32_t p[4] = {px[size_t(y0) * w + x0], px[size_t(y0) * w + x1], px[size_t(y1) * w + x0], px[size_t(y1) * w + x1]};
+        const float k[4] = {(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty};
+        float c[4] = {};
+        for (int i = 0; i < 4; i++)
+            for (int s = 0; s < 4; s++) c[s] += k[i] * float(p[i] >> (24 - 8 * s) & 255);
+        if (c[0] < cutoff) return false;
+        for (int s = 0; s < 3; s++) rgb[s] = c[s + 1] * tint[s] * 0.9f + 20.f;  // dark pictures stay readable
+        return true;
+    }
+};
 
 struct Target {
     int W, H;
@@ -54,7 +126,7 @@ struct Target {
 void RasterBand(const Mesh& m, const std::vector<P>& pv, float scale, uint32_t defColor, Target& t, int band0,
                 int band1) {
     const size_t tris = m.triCount();
-    const bool hasColor = !m.triColor.empty();
+    const bool hasColor = !m.triColor.empty(), hasPictures = !m.triMat.empty();
     const int W = t.W;
     for (size_t i = 0; i < tris; i++) {
         const P& A = pv[m.idx[i * 3]];
@@ -79,7 +151,21 @@ void RasterBand(const Mesh& m, const std::vector<P>& pv, float scale, uint32_t d
         V3 e2{C.x - A.x, -(C.y - A.y), (C.z - A.z) * scale};
         uint32_t base = defColor;
         if (hasColor && m.triColor[i]) base = m.triColor[i];
-        uint32_t col = Shade(base, Norm(Cross(e1, e2)));
+        const V3 cross = Cross(e1, e2);
+        const Lit lit = Light(Norm(cross));
+        const uint32_t col = Shade(base, lit);
+        std::optional<Sampler> pic;
+        V2 ta{}, tb{}, tc{};
+        if (hasPictures && m.triMat[i]) {
+            const Material& mat = m.materials[m.triMat[i] - 1];
+            const Image& im = m.images[mat.image];
+            if (im.levels) {
+                ta = m.uv[m.idx[i * 3]];
+                tb = m.uv[m.idx[i * 3 + 1]];
+                tc = m.uv[m.idx[i * 3 + 2]];
+                pic.emplace(im, mat, hasColor ? m.triColor[i] : 0, ta, tb, tc, std::fabs(cross.z));
+            }
+        }
 
         const double d0x = -(cy - by) * inv, d1x = -(ay - cy) * inv;
         for (int py = y0; py <= y1; py++) {
@@ -93,8 +179,14 @@ void RasterBand(const Mesh& m, const std::vector<P>& pv, float scale, uint32_t d
                 const float z = float(w0 * A.z + w1 * B.z + w2 * C.z);
                 size_t k = row + px;
                 if (z > t.z[k]) {
+                    uint32_t c = col;
+                    if (pic) {
+                        float rgb[3];
+                        if (!pic->at(float(w0 * ta.x + w1 * tb.x + w2 * tc.x), float(w0 * ta.y + w1 * tb.y + w2 * tc.y), rgb)) continue;
+                        c = lit.apply(rgb[0], rgb[1], rgb[2]);
+                    }
                     t.z[k] = z;
-                    t.c[k] = col;
+                    t.c[k] = c;
                 }
             }
         }

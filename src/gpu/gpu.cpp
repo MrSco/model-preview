@@ -23,6 +23,7 @@ namespace {
 // out in batches of limited size, estimated from the triangles' area, and frames have a time limit.
 constexpr size_t kBlock = 1024;             // triangles per area estimate
 constexpr double kBatchPixels = 4e8;        // drawn pixels per batch
+constexpr double kPictureCost = 4;          // a pixel with a picture takes about this many plain ones
 constexpr size_t kBatchTris = 2'000'000;
 constexpr double kMaxLayers = 3000;         // average depth of overdraw no real model comes near
 constexpr uint64_t kMaxBytes = 1536ull << 20;
@@ -32,8 +33,10 @@ struct FrameData {
     float right[3], sx, up[3], sy, eye[3], dz, center[3], ox, oy, crease;
     uint32_t defColor, hasColor;
     int32_t size[2], ss, outlines;
+    float scale2;
+    uint32_t hasPictures, unused[2];
 };
-static_assert(sizeof(FrameData) == 96);
+static_assert(sizeof(FrameData) == 112);
 
 void Set(float (&to)[3], const V3& v) {
     to[0] = v.x;
@@ -70,7 +73,7 @@ struct GpuRenderer::Impl {
     ComPtr<ID3D11RasterizerState> raster;
     ComPtr<ID3D11DepthStencilState> depthOn, depthOff;
     ComPtr<ID3D11Buffer> verts, index, color, frameCb, drawCb;
-    ComPtr<ID3D11ShaderResourceView> vertsSrv, indexSrv, colorSrv;
+    ComPtr<ID3D11ShaderResourceView> vertsSrv, indexSrv, colorSrv, uvSrv, triMatSrv, matsSrv, texelsSrv;
     ComPtr<ID3D11Query> done;
 
     // Sized for the last frame.
@@ -96,9 +99,47 @@ struct GpuRenderer::Impl {
         return SUCCEEDED(dev->CreateBuffer(&d, &init, &b)) && SUCCEEDED(dev->CreateShaderResourceView(b.Get(), &v, &srv));
     }
 
+    // The pictures, all in one buffer, so that every triangle can still be drawn in one go.
+    bool pictures(const Mesh& m) {
+        std::vector<uint64_t> first;
+        uint64_t total = 0;
+        for (const Image& im : m.images) {
+            first.push_back(total);
+            total += im.px.size();
+        }
+        if (!total || total * 4 > UINT_MAX) return false;
+        std::vector<uint32_t> mats;
+        for (const Material& k : m.materials) {
+            const Image& im = m.images[k.image];
+            const float cutoff = k.cutoff * 255;
+            uint32_t bits;
+            std::memcpy(&bits, &cutoff, 4);
+            mats.insert(mats.end(), {uint32_t(first[k.image]), im.w, im.h, im.levels, uint32_t(k.wrapU) | uint32_t(k.wrapV) << 2,
+                                     bits, k.tinted ? 1u : 0u, 0u});
+        }
+        ComPtr<ID3D11Buffer> uv, tri, mat, tex;
+        const D3D11_BUFFER_DESC d{UINT(total * 4), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0};
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        v.Format = DXGI_FORMAT_R32_UINT;
+        v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        v.Buffer.NumElements = UINT(total);
+        if (FAILED(dev->CreateBuffer(&d, nullptr, &tex)) || FAILED(dev->CreateShaderResourceView(tex.Get(), &v, &texelsSrv))) return false;
+        for (size_t i = 0; i < m.images.size(); i++) {
+            const size_t n = m.images[i].px.size();
+            if (!n) continue;
+            const D3D11_BOX box{UINT(first[i] * 4), 0, 0, UINT((first[i] + n) * 4), 1, 1};
+            ctx->UpdateSubresource(tex.Get(), 0, &box, m.images[i].px.data(), 0, 0);
+        }
+        return buffer(m.uv.data(), m.uv.size() * 8ull, 0, DXGI_FORMAT_R32G32_FLOAT, 8, uv, uvSrv) &&
+               buffer(m.triMat.data(), m.triMat.size() * 4ull, 0, DXGI_FORMAT_R32_UINT, 4, tri, triMatSrv) &&
+               buffer(mats.data(), mats.size() * 4ull, 0, DXGI_FORMAT_R32G32B32A32_UINT, 16, mat, matsSrv);
+    }
+
     bool init(const Mesh& m, const Bounds& b, bool allowSoftware) {
         tris = m.triCount();
-        const uint64_t bytes = uint64_t(m.verts.size()) * 12 + uint64_t(m.idx.size()) * 4 + uint64_t(m.triColor.size()) * 4;
+        uint64_t bytes = uint64_t(m.verts.size()) * 12 + uint64_t(m.idx.size()) * 4 + uint64_t(m.triColor.size()) * 4 +
+                         uint64_t(m.uv.size()) * 8 + uint64_t(m.triMat.size()) * 4;
+        for (const Image& im : m.images) bytes += uint64_t(im.px.size()) * 4;
         if (!tris || !b.valid || bytes > kMaxBytes) return false;
         bounds = b;
         const double dx = double(b.max.x) - b.min.x, dy = double(b.max.y) - b.min.y, dz = double(b.max.z) - b.min.z;
@@ -145,7 +186,8 @@ struct GpuRenderer::Impl {
 
         return buffer(m.verts.data(), m.verts.size() * 12ull, D3D11_BIND_VERTEX_BUFFER, DXGI_FORMAT_R32_FLOAT, 4, verts, vertsSrv) &&
                buffer(m.idx.data(), m.idx.size() * 4ull, D3D11_BIND_INDEX_BUFFER, DXGI_FORMAT_R32_UINT, 4, index, indexSrv) &&
-               (m.triColor.empty() || buffer(m.triColor.data(), m.triColor.size() * 4ull, 0, DXGI_FORMAT_R32_UINT, 4, color, colorSrv));
+               (m.triColor.empty() || buffer(m.triColor.data(), m.triColor.size() * 4ull, 0, DXGI_FORMAT_R32_UINT, 4, color, colorSrv)) &&
+               (m.triMat.empty() || pictures(m));
     }
 
     bool targets(int newW, int newH, int neww, int newh) {
@@ -248,6 +290,8 @@ struct GpuRenderer::Impl {
         f.size[1] = bh;
         f.ss = ss;
         f.outlines = opt.outlines;
+        f.scale2 = c.scale * c.scale;
+        f.hasPictures = texelsSrv != nullptr;
         if (!put(frameCb.Get(), &f, sizeof(f))) return false;
 
         ID3D11ShaderResourceView* none[5] = {};
@@ -271,8 +315,12 @@ struct GpuRenderer::Impl {
         ctx->PSSetShader(meshPs.Get(), nullptr, 0);
         ctx->PSSetConstantBuffers(0, 2, cbs);
         ID3D11ShaderResourceView* mesh3[3] = {vertsSrv.Get(), indexSrv.Get(), colorSrv.Get()};
+        ID3D11ShaderResourceView* pictures4[4] = {uvSrv.Get(), triMatSrv.Get(), matsSrv.Get(), texelsSrv.Get()};
         ctx->PSSetShaderResources(0, 3, mesh3);
+        ctx->PSSetShaderResources(5, 4, pictures4);
+        ctx->VSSetShaderResources(5, 1, pictures4);
 
+        const double most = texelsSrv ? kBatchPixels / kPictureCost : kBatchPixels;
         const double perArea = double(c.scale) * c.scale, screen = double(bw) * bh;
         size_t first = 0;
         double pixels = 0;
@@ -281,7 +329,7 @@ struct GpuRenderer::Impl {
             pixels += std::min(blockArea[b] * perArea, screen * kBlock);
             const size_t end = std::min(tris, (b + 1) * kBlock);
             const bool last = b + 1 == blockArea.size();
-            if (!last && pixels < kBatchPixels && end - first < kBatchTris) continue;
+            if (!last && pixels < most && end - first < kBatchTris) continue;
             if (!drawTris(first, end - first)) return false;
             first = end;
             pixels = 0;

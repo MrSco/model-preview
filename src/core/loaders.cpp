@@ -65,11 +65,13 @@ static void DropBadTriangles(Mesh& m) {
         if (keep != t) {
             for (int k = 0; k < 3; k++) m.idx[keep * 3 + k] = m.idx[t * 3 + k];
             if (!m.triColor.empty()) m.triColor[keep] = m.triColor[t];
+            if (!m.triMat.empty()) m.triMat[keep] = m.triMat[t];
         }
         keep++;
     }
     m.idx.resize(keep * 3);
     if (!m.triColor.empty()) m.triColor.resize(keep);
+    if (!m.triMat.empty()) m.triMat.resize(keep);
 }
 
 FileKind SniffKind(const uint8_t* d, size_t n) {

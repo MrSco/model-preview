@@ -7,12 +7,45 @@ struct V3 {
     float x, y, z;
 };
 
+struct V2 {
+    float x, y;
+};
+
+// A picture stored in the model file. The readers only copy its bytes; DecodeTextures fills in the rest.
+struct Image {
+    std::vector<uint8_t> file;            // PNG or JPEG, as in the model file
+    uint32_t w = 0, h = 0, levels = 0;    // levels: the picture plus its half-size copies; 0 = not decoded
+    std::vector<uint32_t> px;             // 0xAARRGGBB, each level after the last
+};
+
+enum class Wrap : uint32_t { Repeat, Clamp, Mirror };
+
+// How a triangle's picture is applied.
+struct Material {
+    uint32_t image = 0;
+    Wrap wrapU = Wrap::Repeat, wrapV = Wrap::Repeat;
+    float cutoff = 0;   // pixels less opaque than this (0..1) are left out
+    bool tinted = true; // multiply by the triangle's colour
+};
+
 // Triangle mesh in millimetres, world space, Z up (the 3D printing convention).
 struct Mesh {
     std::vector<V3> verts;
     std::vector<uint32_t> idx;       // 3 per triangle
     std::vector<uint32_t> triColor;  // 0xAARRGGBB per triangle; empty = use default colour
 
+    // All four are empty when the model has no pictures.
+    std::vector<V2> uv;              // per vertex; 0,0 is the picture's top left corner, 1,1 its bottom right
+    std::vector<uint32_t> triMat;    // per triangle: 1 + index into materials, 0 = plain colour
+    std::vector<Material> materials;
+    std::vector<Image> images;
+
+    void dropTextures() {
+        uv = {};
+        triMat = {};
+        materials = {};
+        images = {};
+    }
     size_t triCount() const { return idx.size() / 3; }
     bool empty() const { return idx.empty(); }
 };

@@ -91,13 +91,14 @@ Model Preview never turns this check off by itself, because Windows applies it t
 | 3MF | Core spec, components, production extension (multi-file projects), base materials and colour groups. Bambu Studio and OrcaSlicer projects: filament colours, modifier parts skipped, multi-plate projects show plate 1. Sliced `.gcode.3mf` with no model falls back to the slicer's own plate image. |
 | STEP | Meshed by `StepMesher.exe` (OpenCascade 7.8.1) in its own process, with face and part colours. Results are cached in `%USERPROFILE%\AppData\LocalLow\ModelPreview\cache` (capped at about 512 MB), so a file is only meshed once. |
 | IGES (`.igs`, `.iges`) | Meshed by `StepMesher.exe` the same way as STEP, with colours. |
-| GLB, glTF | Read with [cgltf](https://github.com/jkuhlmann/cgltf). Meshes in their scene positions, each material's base colour, vertex colours. A `.gltf` must have its data embedded: a preview only gets the one file, so a separate `.bin` can't be opened. Draco- and meshopt-compressed files aren't read yet. |
-| FBX | Binary and ASCII, read with [ufbx](https://github.com/ufbx/ufbx), so Autodesk's SDK isn't needed. Meshes in their rest pose, material colours, vertex colours. |
+| GLB, glTF | Read with [cgltf](https://github.com/jkuhlmann/cgltf). Meshes in their scene positions, each material's base colour and its picture (PNG or JPEG), vertex colours. A `.gltf` must have its data embedded: a preview only gets the one file, so a separate `.bin` can't be opened. Draco- and meshopt-compressed files aren't read yet. |
+| FBX | Binary and ASCII, read with [ufbx](https://github.com/ufbx/ufbx), so Autodesk's SDK isn't needed. Meshes in their rest pose, material colours, vertex colours, and pictures (PNG or JPEG) if they were embedded when the file was exported; pictures kept in separate files can't be opened. |
 | OBJ | Polygons of any size, negative indices, vertex colours. The `.mtl` material file can't be read (same one-file limit), so OBJ models show in one colour. Coordinates are used as they are, so a model saved Y-up lies on its back. |
 | PLY | ASCII and binary, any value types, vertex colours. Point clouds (scans, Gaussian splats) have no surfaces to draw. |
 
-Image textures, smooth shading and animation aren't drawn: models show in flat colours with visible facets,
-and animated models in their starting pose.
+Smooth shading, shine and bump maps, see-through materials and animation aren't drawn: models show with visible
+facets, and animated models in their starting pose. WebP and KTX2 pictures aren't read, so those surfaces show in a
+flat colour.
 
 The preview pane draws with Direct3D 11 and falls back to a multithreaded CPU rasterizer, which also draws the first picture and all thumbnails. The two give the same picture (`modelrender --compare <model>` checks and times them). On the CPU, a 3.4-million-triangle, 162 MB STL loads in about 70 ms and renders in about 220 ms.
 
@@ -172,7 +173,7 @@ the `prevhost.exe` instance did not manage to write to it, so this covers the th
 ## Layout
 
 - `src/core`: ZIP and inflate, the STL, 3MF, glTF, FBX, OBJ and PLY readers, renderer (no Windows dependencies
-  beyond the CRT).
+  beyond the CRT), and `textures.cpp`, which decodes models' pictures with Windows' own PNG and JPEG decoders.
 - `src/vendor`: cgltf and ufbx, both MIT-licensed single-file libraries, with their licences.
 - `src/shell`: the COM DLL: preview handler, thumbnail provider, bridge to the STEP/IGES mesher, registration.
 - `src/app`: `ModelPreview.exe`, the viewer window (it hosts the preview handler), plus the per-user

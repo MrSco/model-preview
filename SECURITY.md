@@ -23,6 +23,7 @@ A preview runs as soon as someone selects a file, so every model is treated as h
 | Infinite or NaN coordinates left the view blank | Those triangles are dropped |
 | Very large dimensions overflowed the caption, which ends the preview process | The caption is cut short instead |
 | Slicer pictures were decoded by any image codec on the PC | PNG only |
+| Pictures in GLB and FBX files (new in this fork) are one more thing to attack | Only Windows' own PNG and JPEG decoders, never by file name; size checked before decoding; limits on pictures, pixels, JPEG passes, memory and time. One that fails leaves a flat colour |
 | StepMesher had no limits | Memory limit, no child processes, ten-minute limit |
 | OpenCascade downloads and build actions were not pinned | Pinned by hash |
 
