@@ -15,10 +15,30 @@ Model Preview brings that back for 3D printing, CAD and 3D scene files:
 
 Shared under the MIT licence. Bug reports and pull requests are welcome.
 
-> **This is a fork** of [LuckyBelly/model-preview](https://github.com/LuckyBelly/model-preview) 1.3.0 by Chainreactor,
-> who wrote the original. It is hardened against hostile files and draws with the graphics card.
-> [SECURITY.md](SECURITY.md) lists the fixes and the known limits. The two share the same Windows registrations, so
-> installing one replaces the other. Please report problems with this version here, not to the original author.
+## How this fork differs from the original
+
+This is a fork of [LuckyBelly/model-preview](https://github.com/LuckyBelly/model-preview) by Chainreactor, who wrote
+the original: the readers, the STEP support, the installer and the viewer all started there. Compared with its latest
+version, 1.3.0 (December 2026):
+
+![The same GLB crate in both: a flat white box in the original, wooden planks with red lettering in this fork](docs/fork-textures.png)
+
+| | Original 1.3.0 | This fork |
+|---|---|---|
+| **GLB and FBX surfaces** | One flat colour per material | The model's own textures, when they're stored in the file |
+| **Drawing** | Processor only; big models get rougher while you drag | Graphics card, sharp while you drag, with the processor as a fallback |
+| **Time per frame, 5.7 million triangles** \* | About 300 ms | 15 ms or less |
+| **Sandbox** | The preview pane turns Windows' low-integrity sandbox off | On, and also in file managers that start previewers without it, such as RustyFiles |
+| **Files that name other files** | A STEP file could make it open others, even on a network server | Never opened |
+| **Damaged or hostile files** | Some could read outside the file, run for ever or use up memory | Sizes and offsets are checked; time and memory are limited |
+| **Long, thin triangles** | Can leave dark streaks across flat faces | Drawn correctly |
+| **Tests** | A smoke test | 59 tests, most of them damaged or hostile files, plus a fuzzer |
+
+\* A full-quality frame at 640 × 720, with this fork's processor and graphics card renderers, on a Ryzen 7 9850X3D and an
+RTX 5080. Opening a file takes about as long in both.
+
+[SECURITY.md](SECURITY.md) lists every security fix and the known limits. The two share the same Windows registrations,
+so installing one replaces the other. Please report problems with this version here, not to the original author.
 
 ## Install
 
